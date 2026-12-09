@@ -107,8 +107,8 @@
         </button>
 
         <div class="scan-footnote">
-          <span id="lastScanMeta">纯本地只读扫描 · 自动避开风控</span>
-          <span id="sourceTag" class="source-tag">蓝V粉丝页</span>
+          <span id="lastScanMeta">零滚屏静默拉取 · 纯本地运行</span>
+          <span id="sourceTag" class="source-tag">静默极速</span>
         </div>
       </div>
 
@@ -167,11 +167,18 @@
         <button type="button" id="clearSearchBtn" class="clear-search hidden" aria-label="清除搜索">×</button>
       </div>
 
-      <div class="chip-row" id="filterChips">
-        <button type="button" class="filter-chip active" data-filter="all">全部</button>
-        <button type="button" class="filter-chip" data-filter="blue">仅蓝V</button>
-        <button type="button" class="filter-chip" data-filter="org">金V·灰V</button>
-        <button type="button" class="filter-chip" data-filter="intent">含互关词</button>
+      <div class="chip-toolbar">
+        <div class="chip-row" id="filterChips">
+          <button type="button" class="filter-chip active" data-filter="all">全部</button>
+          <button type="button" class="filter-chip" data-filter="blue">仅蓝V</button>
+          <button type="button" class="filter-chip" data-filter="org">金V·灰V</button>
+          <button type="button" class="filter-chip" data-filter="intent">含互关词</button>
+        </div>
+        <select id="sortSelect" class="sort-select" title="排序方式">
+          <option value="recent">最新关注</option>
+          <option value="followers_desc">粉丝最多</option>
+          <option value="followers_asc">粉丝最少</option>
+        </select>
       </div>
     </section>
 
@@ -191,6 +198,26 @@
         </div>
 
         <div class="drawer-body">
+          <div class="setting-group">
+            <label class="setting-label">扫描方式</label>
+            <div class="radio-cards">
+              <label class="radio-card">
+                <input type="radio" name="scanEngine" value="auto" />
+                <div>
+                  <div class="rc-title">静默极速模式（推荐）</div>
+                  <div class="rc-desc">零滚屏后台分页拉取，不打断刷推，并附带粉丝数；若接口受限自动回退滚屏</div>
+                </div>
+              </label>
+              <label class="radio-card">
+                <input type="radio" name="scanEngine" value="dom" />
+                <div>
+                  <div class="rc-title">仅页面滚屏模式</div>
+                  <div class="rc-desc">传统 DOM 模拟滚动采集，完全依赖网页渲染</div>
+                </div>
+              </label>
+            </div>
+          </div>
+
           <div class="setting-group">
             <label class="setting-label">扫描数据源</label>
             <div class="radio-cards">

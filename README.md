@@ -1,38 +1,34 @@
 # 蓝友雷达 · X 未回关蓝V检测助手
 
 [![Manifest V3](https://img.shields.io/badge/Chrome-Manifest%20V3-1D9BF0?style=flat-square)](https://developer.chrome.com/docs/extensions/mv3/intro/)
+[![Version](https://img.shields.io/badge/Version-v2.0.0-38BDF8?style=flat-square)](https://github.com/KevinZoro/x-blue-followback-checker/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-10B981?style=flat-square)](./LICENSE)
-[![Privacy: 100% Local](https://img.shields.io/badge/Privacy-100%25%20Local-38BDF8?style=flat-square)](./PRIVACY.md)
+[![Privacy: 100% Local](https://img.shields.io/badge/Privacy-100%25%20Local-0EA5E9?style=flat-square)](./PRIVACY.md)
 
 市面上的 X 插件大多只监控「谁取关了你」，却很少检查「**哪些蓝朋友关注了你，但你漏回关了**」。  
-**蓝友雷达**是一款纯本地运行的 Chrome 侧边栏插件，一键帮你筛出所有尚未回关的蓝V（及金V/灰V认证粉丝），彻底告别漏回关焦虑。
+**蓝友雷达 v2.0** 是一款纯本地运行的 Chrome 侧边栏插件：**零滚屏后台静默极速拉取**你的蓝V粉丝列表，并支持在**侧边栏原地一键回关**，彻底告别滚屏干扰与弹窗跳页。
 
-## 核心功能
+## v2.0 核心亮点
 
-- **一键直达蓝V粉丝页检测**：自动识别你当前登录的 X 账号，跳转到 `x.com/<handle>/verified_followers` 执行纯本地只读扫描（也支持在设置中切换到全部粉丝页 `/followers` 并筛出认证账号）。
+- **零滚屏静默极速拉取**：利用当前浏览器 `x.com` 登录态，在后台静默分页拉取蓝V粉丝（`BlueVerifiedFollowers` / `Followers`），**不滚动页面、不抢焦点**，你在前台照常刷推，几秒即可扫完；若遇到接口变化，自动无缝回退到页面滚屏模式兜底。
+- **侧边栏原地「一键回关」**：点击卡片上的 **「一键回关」** 直接原地完成关注，**不跳页、不弹新窗口**，0.3 秒同步为「已回关 ✓」（内置 1 秒防连点冷却防风控；在「已回关」页也支持一键取消关注）。
+- **展示对方粉丝数 & 按粉丝数排序**：直接读取原生粉丝数/关注数，支持按「最新关注 / 粉丝最多 / 粉丝最少」排序，第一时间捞出漏回的高权重蓝朋友。
 - **快速巡检 + 全量扫描双模式**：
-  - **快速巡检（默认最近 150 位蓝V）**：十几秒完成，适合每天睡前检查有没有漏回新蓝朋友，且不会覆盖之前全量扫描的旧记录。
-  - **全量扫描**：模拟真人随机间隔平滑滚动虚拟列表，彻底排查所有历史未回关蓝V。
-- **Chrome 侧边栏常驻 + 实时回关同步**：
-  - 点击卡片中的蓝朋友，直接在左侧当前 X 标签页打开 TA 主页看推文，不堆满一堆新标签页；
-  - 支持 **「快捷回关」**（打开 X 官方 `x.com/intent/follow` 弹窗，零私有 API 风险）；
-  - 只要你在 X 上点了「关注 / 回关」，插件会自动侦测并实时将该蓝朋友移入 **「已回关 ✓」**，同时更新工具栏角标数字。
-- **增量对比标出 `NEW`**：对比上次扫描结果，一眼识别新关注但尚未回关的蓝朋友。
-- **智能筛选 & 忽略名单**：
-  - 支持按 **仅蓝V / 金V·灰V / 含互关词（互关、必回、follow back 等）** 快速筛选与搜索；
-  - 不想回关的广告号或不感兴趣账号可点击 **「忽略」**，下次扫描不再打扰（随时可恢复）。
-- **多格式导出**：一键导出当前名单为 **CSV（带 UTF-8 BOM，Excel / Numbers 无乱码）**、**Markdown 报告** 或 **JSON**。
-- **100% 纯本地隐私 & 防风控**：零后端、不上传任何数据；内置快速 / 稳健 / 保守三档滚动速率，遇到 X 临时限流自动暂停保护。
+  - **快速巡检（默认最近 150 位）**：几秒搞定每日漏回巡检，且保留历史全量记录；
+  - **全量扫描**：支持快速 / 稳健 / 保守三档防限流节奏，遇 429 自动暂停，随时可续扫。
+- **增量 `NEW` 标记 + 忽略名单 + 多格式导出**：
+  - 对比上次扫描自动标记新增未回关蓝友，支持按 **仅蓝V / 金V·灰V / 含互关词** 筛选；
+  - 一键导出 **CSV（带 UTF-8 BOM，Excel / Numbers 无乱码）**、**Markdown** 或 **JSON**。
+- **100% 纯本地运行**：零后端服务器、零数据上传，所有记录仅存浏览器本地 `chrome.storage.local`。
 
 ## 安装方法（30 秒搞定）
 
 ### 方式一：直接下载 Release 安装包（推荐）
 
-1. 前往本仓库右侧 [**Releases**](https://github.com/KevinZoro/x-blue-followback-checker/releases) 下载最新的 `x-blue-followback-checker-v1.0.0.zip` 并解压。
-2. 在 Chrome 地址栏输入 `chrome://extensions` 并回车。
-3. 打开右上角的 **「开发者模式」** 开关。
-4. 点击左上角 **「加载已解压的扩展程序」**，选择刚刚解压出的文件夹。
-5. 建议点击地址栏右侧拼图图标，将 **「蓝友雷达」** 固定到工具栏。
+1. 前往 [**Releases**](https://github.com/KevinZoro/x-blue-followback-checker/releases) 下载最新的 `x-blue-followback-checker-v2.0.0.zip` 并解压。
+2. Chrome 地址栏输入 `chrome://extensions` 并回车，打开右上角 **「开发者模式」**。
+3. 点击左上角 **「加载已解压的扩展程序」**，选择解压后的文件夹（若之前装过 v1.0，覆盖解压目录后点击扩展卡片的刷新按钮即可升级）。
+4. 建议将 **「蓝友雷达」** 图标固定到工具栏，在任意 `x.com` 页面点击即可使用。
 
 ### 方式二：克隆仓库加载
 
@@ -40,19 +36,10 @@
 git clone https://github.com/KevinZoro/x-blue-followback-checker.git
 ```
 
-然后在 `chrome://extensions` 中加载该目录即可（纯原生 JS/CSS，无需 `npm install` 或构建步骤）。
-
-## 使用方法
-
-1. 在 Chrome 中打开并登录 `https://x.com`。
-2. 点击工具栏中的 **蓝友雷达** 图标，右侧会滑出侧边栏面板。
-3. 选择 **快速巡检** 或 **全量扫描**，点击 **「开始检测未回关蓝朋友」**。
-4. 检测完成后，点击卡片看主页或点击「快捷回关」，关注后状态会自动同步。
-
 ## 开发与打包
 
 ```bash
-# 运行语法检查与单元测试
+# 运行全部单元测试
 node tests/extension.test.mjs
 
 # 打包纯净发布版 zip（输出到 dist/）
@@ -62,4 +49,4 @@ bash scripts/package.sh
 ## 隐私与免责声明
 
 - 本扩展为独立开源第三方工具，**与 X Corp（Twitter）无任何官方关联**。
-- 所有解析逻辑均在浏览器本地只读执行，不上传任何账号数据，详见 [隐私政策 (PRIVACY.md)](./PRIVACY.md)。
+- 所有请求仅在用户主动操作时通过浏览器同源会话发起，不上传任何账号数据，详见 [隐私政策 (PRIVACY.md)](./PRIVACY.md)。

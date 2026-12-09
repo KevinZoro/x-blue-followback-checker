@@ -2,8 +2,8 @@
   "manifest_version": 3,
   "name": "蓝友雷达 - 未回关蓝V检测助手 (for X)",
   "short_name": "蓝友雷达",
-  "version": "1.0.0",
-  "description": "纯本地只读检测 X (Twitter) 上已关注你但尚未回关的蓝朋友（蓝V / 认证粉丝），支持快速巡检、实时回关同步、忽略名单与多格式导出。",
+  "version": "2.0.0",
+  "description": "纯本地检测 X (Twitter) 上已关注你但尚未回关的蓝朋友（蓝V / 认证粉丝），支持零滚屏静默极速拉取、侧边栏原地一键回关、粉丝数排序与多格式导出。",
   "icons": {
     "16": "icons/icon16.png",
     "32": "icons/icon32.png",
@@ -41,7 +41,19 @@
         "https://twitter.com/*"
       ],
       "js": [
+        "src/content/page-bridge.js"
+      ],
+      "world": "MAIN",
+      "run_at": "document_start"
+    },
+    {
+      "matches": [
+        "https://x.com/*",
+        "https://twitter.com/*"
+      ],
+      "js": [
         "src/shared/constants.js",
+        "src/shared/graphql-parser.js",
         "src/content/dom-parser.js",
         "src/content/hud.js",
         "src/content/scanner.js",

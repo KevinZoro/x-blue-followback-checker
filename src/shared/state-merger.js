@@ -114,6 +114,7 @@
       lastScanAt: result.scannedAt || Date.now(),
       lastScanSource: result.scanSource || 'verified_followers',
       lastScanMode: result.scanMode || 'quick',
+      lastScanEngine: result.scanEngine || 'api',
       totalScanned: result.totalScanned || 0,
       mutualCount: result.mutualCount || 0,
       pendingCount: result.pendingCount || 0,

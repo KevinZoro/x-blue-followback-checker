@@ -249,11 +249,17 @@
       } else if (state.status === 'paused') {
         titleEl.textContent = '扫描已暂停';
       } else if (state.status === 'waiting') {
-        titleEl.textContent = '等待 X 列表加载…';
+        titleEl.textContent = state.engine === 'api'
+          ? '正在初始化静默拉取…'
+          : '等待 X 列表加载…';
+      } else if (state.engine === 'api') {
+        titleEl.textContent = state.mode === 'quick'
+          ? `蓝友雷达 · 静默巡检中 (目标 ${state.quickLimit} 人)`
+          : '蓝友雷达 · 零滚屏静默全量扫描中…';
       } else {
         titleEl.textContent = state.mode === 'quick'
-          ? `蓝友雷达 · 快速巡检中 (目标 ${state.quickLimit} 人)`
-          : '蓝友雷达 · 全量扫描蓝朋友中…';
+          ? `蓝友雷达 · 滚屏巡检中 (目标 ${state.quickLimit} 人)`
+          : '蓝友雷达 · 滚屏全量扫描中…';
       }
 
       const unfollowedText = `<strong class="warn">${state.unfollowedCount || 0}</strong>`;

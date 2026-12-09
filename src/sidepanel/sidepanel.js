@@ -1,7 +1,17 @@
 (function () {
   'use strict';
 
-  const { MSG, SPEED_PRESETS, DEFAULT_SETTINGS, normalizeHandle, formatTimestamp, exportToCsv, exportToMarkdown, exportToJson } = window.XBF;
+  const {
+    MSG,
+    SPEED_PRESETS,
+    DEFAULT_SETTINGS,
+    normalizeHandle,
+    formatTimestamp,
+    formatCompactNumber,
+    exportToCsv,
+    exportToMarkdown,
+    exportToJson,
+  } = window.XBF;
 
   const uiState = {
     activeAccount: '',
@@ -11,6 +21,7 @@
     activeTab: 'unfollowed', // unfollowed | new | followed | ignored
     activeFilter: 'all', // all | blue | org | intent
     searchQuery: '',
+    pendingFollowHandles: new Set(),
     toastTimer: null,
   };
 
@@ -63,6 +74,7 @@
     searchInput: document.getElementById('searchInput'),
     clearSearchBtn: document.getElementById('clearSearchBtn'),
     filterChips: document.getElementById('filterChips'),
+    sortSelect: document.getElementById('sortSelect'),
     userList: document.getElementById('userList'),
     emptyState: document.getElementById('emptyState'),
 
@@ -100,7 +112,7 @@
     els.toast.classList.remove('hidden');
     uiState.toastTimer = setTimeout(() => {
       els.toast.classList.add('hidden');
-    }, durationMs || 2400);
+    }, durationMs || 2500);
   }
 
   function escapeHtml(str) {
@@ -174,7 +186,6 @@
         list = unfollowed;
     }
 
-    // Secondary badge/keyword filter
     if (uiState.activeFilter === 'blue') {
       list = list.filter((u) => u.badgeType === 'blue');
     } else if (uiState.activeFilter === 'org') {
@@ -183,12 +194,22 @@
       list = list.filter((u) => Boolean(u.hasFollowBackIntent));
     }
 
-    // Search query
     const q = uiState.searchQuery.trim().toLowerCase();
     if (q) {
       list = list.filter((u) => {
         const hay = `${u.name || ''} @${u.handle || ''} ${u.bio || ''}`.toLowerCase();
         return hay.includes(q);
+      });
+    }
+
+    const sortBy = uiState.settings.sortBy || 'recent';
+    if (sortBy === 'followers_desc') {
+      list = [...list].sort((a, b) => (b.followersCount ?? -1) - (a.followersCount ?? -1));
+    } else if (sortBy === 'followers_asc') {
+      list = [...list].sort((a, b) => {
+        const av = a.followersCount == null ? Number.MAX_SAFE_INTEGER : a.followersCount;
+        const bv = b.followersCount == null ? Number.MAX_SAFE_INTEGER : b.followersCount;
+        return av - bv;
       });
     }
 
@@ -215,7 +236,6 @@
 
     const { unfollowed, newlyAdded, followed, ignored } = getPartitionedUsers();
 
-    // KPI values: live during scan, persisted when idle
     const kpiUnfollowed = isScanning ? (rt.unfollowedCount || 0) : unfollowed.length;
     const kpiScanned = isScanning ? (rt.totalScanned || 0) : (acc?.totalScanned || 0);
     const kpiMutual = isScanning ? (rt.mutualCount || 0) : (acc?.mutualCount || 0);
@@ -231,55 +251,58 @@
       els.kpiRatio.textContent = '';
     }
 
-    // Tab counters
     els.tabCountUnfollowed.textContent = String(unfollowed.length);
     els.tabCountNew.textContent = String(newlyAdded.length);
     els.tabCountFollowed.textContent = String(followed.length);
     els.tabCountIgnored.textContent = String(ignored.length);
 
-    // Mode toggle state
     const mode = uiState.settings.scanMode || 'quick';
     els.modeQuickBtn.classList.toggle('active', mode === 'quick');
     els.modeFullBtn.classList.toggle('active', mode === 'full');
     els.quickLimitBadge.textContent = String(uiState.settings.quickLimit || 150);
+    els.sortSelect.value = uiState.settings.sortBy || 'recent';
 
-    els.sourceTag.textContent =
-      uiState.settings.scanSource === 'followers' ? '全部粉丝·筛认证' : '蓝V粉丝页';
+    const engineBadge = uiState.settings.scanEngine === 'dom' ? '页面滚屏' : '静默极速';
+    const srcBadge = uiState.settings.scanSource === 'followers' ? '全部粉丝' : '蓝V粉丝';
+    els.sourceTag.textContent = `${engineBadge} · ${srcBadge}`;
 
     if (acc?.lastScanAt) {
       const modeName = acc.lastScanMode === 'full' ? '全量' : '快速';
       els.lastScanMeta.textContent = `上次${modeName}检测：${formatTimestamp(acc.lastScanAt)}`;
       els.startScanLabel.textContent = '重新检测未回关蓝朋友';
     } else {
-      els.lastScanMeta.textContent = '纯本地只读扫描 · 自动避开风控';
+      els.lastScanMeta.textContent = '零滚屏后台静默拉取 · 纯本地运行';
       els.startScanLabel.textContent = '开始检测未回关蓝朋友';
     }
 
-    // Toggle Idle vs Live Scan Console
     els.idleControls.classList.toggle('hidden', isScanning);
     els.activeScanConsole.classList.toggle('hidden', !isScanning);
 
     if (isScanning) {
       const isPaused = rt.status === 'paused' || rt.status === 'rate_limited';
+      const isApi = rt.engine !== 'dom';
       els.consoleRadarDot.classList.toggle('paused', isPaused);
 
       if (rt.status === 'navigating') {
-        els.consoleStatusText.textContent = `正在打开 @${rt.accountHandle} 的粉丝列表…`;
+        els.consoleStatusText.textContent = isApi
+          ? `首次捕获 @${rt.accountHandle} 接口模板（无需滚屏）…`
+          : `正在打开 @${rt.accountHandle} 的粉丝列表…`;
       } else if (rt.status === 'waiting') {
-        els.consoleStatusText.textContent = '等待 X 列表渲染…';
+        els.consoleStatusText.textContent = isApi ? '正在初始化静默极速拉取…' : '等待 X 列表渲染…';
       } else if (rt.status === 'rate_limited') {
-        els.consoleStatusText.textContent = '遇到 X 限流已暂停，请等待半分钟后继续';
+        els.consoleStatusText.textContent = '遇到 X 限流已暂停，请等待约 30 秒后继续';
       } else if (rt.status === 'paused') {
         els.consoleStatusText.textContent = '扫描已暂停';
       } else {
+        const prefix = isApi ? '零滚屏静默拉取中' : '页面滚屏扫描中';
         els.consoleStatusText.textContent =
           rt.mode === 'quick'
-            ? `正在快速巡检最近 ${rt.quickLimit || 150} 位蓝V…`
-            : '正在全量扫描蓝朋友列表…';
+            ? `${prefix}（目标最近 ${rt.quickLimit || 150} 位）…`
+            : `${prefix}（全量扫描）…`;
       }
 
       if (rt.mode === 'quick' && rt.quickLimit > 0 && rt.status === 'running') {
-        const pct = Math.min(98, Math.max(6, Math.round(((rt.totalScanned || 0) / rt.quickLimit) * 100)));
+        const pct = Math.min(98, Math.max(8, Math.round(((rt.totalScanned || 0) / rt.quickLimit) * 100)));
         els.consoleProgressBar.classList.remove('indeterminate');
         els.consoleProgressBar.style.width = `${pct}%`;
       } else {
@@ -291,11 +314,7 @@
       els.pauseResumeBtn.textContent = isPaused ? '继续扫描' : '暂停';
     }
 
-    // Error banner
-    if (rt.status === 'error' && rt.errorMessage) {
-      els.errorBannerText.textContent = rt.errorMessage;
-      els.errorBanner.classList.remove('hidden');
-    } else if (rt.status === 'rate_limited' && rt.errorMessage) {
+    if ((rt.status === 'error' || rt.status === 'rate_limited') && rt.errorMessage) {
       els.errorBannerText.textContent = rt.errorMessage;
       els.errorBanner.classList.remove('hidden');
     } else {
@@ -320,39 +339,55 @@
       tags.push('<span class="micro-tag pending">待批准</span>');
     }
 
+    const followersPill =
+      user.followersCount != null
+        ? `<span class="stat-pill" title="粉丝 ${user.followersCount} / 关注 ${user.followingCount ?? '—'}">${formatCompactNumber(user.followersCount)} 粉</span>`
+        : '';
+
+    const handleLower = (user.handleLower || user.handle || '').toLowerCase();
+    const isBusy = uiState.pendingFollowHandles.has(handleLower);
+    const uidAttr = escapeHtml(user.userId || '');
+    const handleAttr = escapeHtml(user.handle);
+
     let actionButtons = '';
     if (uiState.activeTab === 'ignored') {
       actionButtons = `
-        <button type="button" class="act-btn" data-act="profile" data-handle="${escapeHtml(user.handle)}">看主页</button>
-        <button type="button" class="act-btn primary" data-act="unignore" data-handle="${escapeHtml(user.handle)}">恢复到待回关</button>
+        <button type="button" class="act-btn" data-act="profile" data-handle="${handleAttr}">看主页</button>
+        <button type="button" class="act-btn primary" data-act="unignore" data-handle="${handleAttr}">恢复到待回关</button>
       `;
     } else if (uiState.activeTab === 'followed') {
       actionButtons = `
-        <button type="button" class="act-btn" data-act="profile" data-handle="${escapeHtml(user.handle)}">看主页</button>
-        <button type="button" class="act-btn subtle" data-act="unmark-followed" data-handle="${escapeHtml(user.handle)}">撤销已回</button>
+        <button type="button" class="act-btn" data-act="profile" data-handle="${handleAttr}">看主页</button>
+        <button type="button" class="act-btn subtle" data-act="unfollow-direct" data-handle="${handleAttr}" data-uid="${uidAttr}" ${isBusy ? 'disabled' : ''}>
+          ${isBusy ? '<span class="btn-spinner"></span>处理中' : '取消关注'}
+        </button>
       `;
     } else {
       actionButtons = `
-        <button type="button" class="act-btn" data-act="profile" data-handle="${escapeHtml(user.handle)}" title="在左侧 X 页面打开主页查看推文">看主页</button>
-        <button type="button" class="act-btn primary" data-act="follow-intent" data-handle="${escapeHtml(user.handle)}" title="打开 X 官方回关弹窗，点击关注后自动同步状态">快捷回关</button>
-        <button type="button" class="act-btn success" data-act="mark-followed" data-handle="${escapeHtml(user.handle)}" title="手动标记为已回关">已回✓</button>
-        <button type="button" class="act-btn subtle" data-act="ignore" data-handle="${escapeHtml(user.handle)}" title="暂不回关，移入忽略名单">忽略</button>
+        <button type="button" class="act-btn primary" data-act="follow-direct" data-handle="${handleAttr}" data-uid="${uidAttr}" ${isBusy ? 'disabled' : ''} title="原地静默回关，不跳页、不弹窗">
+          ${isBusy ? '<span class="btn-spinner"></span>回关中…' : '一键回关'}
+        </button>
+        <button type="button" class="act-btn" data-act="profile" data-handle="${handleAttr}" title="在左侧 X 页面打开主页查看推文">看主页</button>
+        <button type="button" class="act-btn subtle" data-act="ignore" data-handle="${handleAttr}" title="暂不回关，移入忽略名单">忽略</button>
       `;
     }
 
-    const delayMs = Math.min(index * 18, 220);
+    const delayMs = Math.min(index * 15, 180);
 
     return `
-      <article class="user-card" style="animation-delay:${delayMs}ms" data-handle="${escapeHtml(user.handle)}">
+      <article class="user-card" style="animation-delay:${delayMs}ms" data-handle="${handleAttr}">
         <div class="card-top">
-          <div class="avatar-wrap" data-act="profile" data-handle="${escapeHtml(user.handle)}" data-initials="${initials}">${avatarHtml}</div>
+          <div class="avatar-wrap" data-act="profile" data-handle="${handleAttr}" data-initials="${initials}">${avatarHtml}</div>
           <div class="user-main">
             <div class="name-line">
-              <span class="display-name" data-act="profile" data-handle="${escapeHtml(user.handle)}">${escapeHtml(user.name || user.handle)}</span>
+              <span class="display-name" data-act="profile" data-handle="${handleAttr}">${escapeHtml(user.name || user.handle)}</span>
               ${getVerifiedSvgHtml(user.badgeType)}
               ${tags.join('')}
             </div>
-            <div class="handle-line">@${escapeHtml(user.handle)}</div>
+            <div class="handle-line">
+              <span class="handle-text">@${handleAttr}</span>
+              ${followersPill}
+            </div>
           </div>
         </div>
         ${user.bio ? `<p class="bio-text" title="${escapeHtml(user.bio)}">${escapeHtml(user.bio)}</p>` : ''}
@@ -386,8 +421,8 @@
             <path d="M8.5 12.2l2.3 2.3 4.8-5.1" stroke-linecap="round" stroke-linejoin="round"/>
           </svg>
         </div>
-        <div class="empty-title">准备就绪，一键排查漏回蓝朋友</div>
-        <div class="empty-desc">点击上方「开始检测未回关蓝朋友」，插件会自动打开你的 X 蓝V粉丝页，纯本地只读扫描并列出尚未回关的蓝V。</div>
+        <div class="empty-title">准备就绪，零滚屏排查漏回蓝朋友</div>
+        <div class="empty-desc">点击上方「开始检测未回关蓝朋友」，插件会在后台静默拉取你的蓝V粉丝并列出未回关名单，支持在侧边栏原地一键回关。</div>
       `;
       return;
     }
@@ -408,7 +443,7 @@
       els.emptyState.innerHTML = `
         <div class="empty-icon">🤝</div>
         <div class="empty-title">暂无回关记录</div>
-        <div class="empty-desc">在左侧 X 页面或通过「快捷回关」关注蓝朋友后，会自动同步记录在这里。</div>
+        <div class="empty-desc">点击卡片上的「一键回关」或在 X 页面关注蓝朋友后，都会实时记录在这里。</div>
       `;
     } else {
       els.emptyState.innerHTML = `
@@ -423,7 +458,6 @@
     const rt = uiState.scanRuntime || { status: 'idle' };
     const isScanning = ['navigating', 'waiting', 'running', 'paused', 'rate_limited'].includes(rt.status);
 
-    // If first-ever scan is running, show live preview users found so far
     if (isScanning && (!uiState.accountState || !uiState.accountState.lastScanAt) && (rt.previewUsers || []).length > 0 && uiState.activeTab === 'unfollowed') {
       els.emptyState.classList.add('hidden');
       els.userList.innerHTML = rt.previewUsers.map((u, idx) => renderUserCard(u, idx)).join('');
@@ -444,8 +478,10 @@
 
   function syncSettingsDrawerInputs() {
     const s = uiState.settings;
-    const radios = document.querySelectorAll('input[name="scanSource"]');
-    radios.forEach((r) => {
+    document.querySelectorAll('input[name="scanEngine"]').forEach((r) => {
+      r.checked = r.value === (s.scanEngine || 'auto');
+    });
+    document.querySelectorAll('input[name="scanSource"]').forEach((r) => {
       r.checked = r.value === (s.scanSource || 'verified_followers');
     });
 
@@ -520,7 +556,6 @@
   // ---------- Event Bindings ----------
 
   function bindEvents() {
-    // Account chip -> inline manual handle editor
     els.accountChipBtn.addEventListener('click', () => {
       els.handleInput.value = uiState.accountState?.handle || uiState.activeAccount || '';
       els.accountEditor.classList.toggle('hidden');
@@ -550,7 +585,6 @@
       if (e.key === 'Escape') els.accountEditor.classList.add('hidden');
     });
 
-    // Re-detect handle from active X tab
     els.detectBtn.addEventListener('click', async () => {
       const res = await sendMsg(MSG.DETECT_CURRENT_USER);
       if (res?.data) applySnapshot(res.data);
@@ -561,7 +595,6 @@
       }
     });
 
-    // Mode toggle
     els.modeQuickBtn.addEventListener('click', async () => {
       uiState.settings.scanMode = 'quick';
       renderCockpit();
@@ -574,12 +607,12 @@
       await sendMsg(MSG.UPDATE_SETTINGS, { scanMode: 'full' });
     });
 
-    // Start scan
     els.startScanBtn.addEventListener('click', async () => {
       const res = await sendMsg(MSG.START_SCAN, {
         targetHandle: uiState.accountState?.handle || uiState.activeAccount || '',
         scanMode: uiState.settings.scanMode,
         scanSource: uiState.settings.scanSource,
+        scanEngine: uiState.settings.scanEngine,
         quickLimit: uiState.settings.quickLimit,
         speedPreset: uiState.settings.speedPreset,
         onlyBlueBadge: uiState.settings.onlyBlueBadge,
@@ -589,7 +622,6 @@
       }
     });
 
-    // Pause / Resume & Stop
     els.pauseResumeBtn.addEventListener('click', async () => {
       const st = uiState.scanRuntime?.status;
       if (st === 'paused' || st === 'rate_limited') {
@@ -612,7 +644,6 @@
       renderCockpit();
     });
 
-    // Main Tabs
     document.querySelectorAll('.tab-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
         document.querySelectorAll('.tab-btn').forEach((b) => b.classList.remove('active'));
@@ -622,7 +653,6 @@
       });
     });
 
-    // Filter chips
     els.filterChips.addEventListener('click', (e) => {
       const chip = e.target.closest('.filter-chip');
       if (!chip) return;
@@ -632,7 +662,12 @@
       renderList();
     });
 
-    // Search
+    els.sortSelect.addEventListener('change', async () => {
+      uiState.settings.sortBy = els.sortSelect.value;
+      renderList();
+      await sendMsg(MSG.UPDATE_SETTINGS, { sortBy: els.sortSelect.value });
+    });
+
     els.searchInput.addEventListener('input', () => {
       uiState.searchQuery = els.searchInput.value;
       els.clearSearchBtn.classList.toggle('hidden', !uiState.searchQuery);
@@ -645,7 +680,7 @@
       renderList();
     });
 
-    // Avatar load error fallback (MV3 CSP compliant: no inline onerror)
+    // Avatar load error fallback (MV3 CSP compliant)
     els.userList.addEventListener(
       'error',
       (e) => {
@@ -666,19 +701,48 @@
       if (!trigger) return;
       const act = trigger.dataset.act;
       const handle = trigger.dataset.handle;
+      const userId = trigger.dataset.uid || '';
       if (!handle) return;
 
-      if (act === 'profile') {
+      const hl = handle.toLowerCase();
+
+      if (act === 'follow-direct') {
+        if (uiState.pendingFollowHandles.has(hl)) return;
+        uiState.pendingFollowHandles.add(hl);
+        renderList();
+
+        const res = await sendMsg(MSG.FOLLOW_USER, { handle, userId, action: 'follow' });
+        uiState.pendingFollowHandles.delete(hl);
+
+        if (res?.ok) {
+          showToast(res.pending ? `已向 @${handle} 发送关注请求` : `已原地回关 @${handle} ✓`);
+        } else if (res?.rateLimited) {
+          showToast(res.message || '操作过快，请稍后再试', 3400);
+          renderList();
+        } else {
+          showToast(res?.message || `原地回关受限，已为你打开 @${handle} 主页`, 3400);
+          if (res?.fallbackSuggested) {
+            await sendMsg(MSG.OPEN_PROFILE, { handle, newTab: uiState.settings.openInCurrentTab === false });
+          }
+          renderList();
+        }
+      } else if (act === 'unfollow-direct') {
+        if (uiState.pendingFollowHandles.has(hl)) return;
+        uiState.pendingFollowHandles.add(hl);
+        renderList();
+
+        const res = await sendMsg(MSG.FOLLOW_USER, { handle, userId, action: 'unfollow' });
+        uiState.pendingFollowHandles.delete(hl);
+
+        if (res?.ok) {
+          showToast(`已取消关注 @${handle} 并移回待回关`);
+        } else {
+          showToast(res?.message || '取消关注失败', 3000);
+          renderList();
+        }
+      } else if (act === 'profile') {
         const forceNewTab = e.metaKey || e.ctrlKey || uiState.settings.openInCurrentTab === false;
         await sendMsg(MSG.OPEN_PROFILE, { handle, newTab: forceNewTab });
-      } else if (act === 'follow-intent') {
-        await sendMsg(MSG.OPEN_FOLLOW_INTENT, { handle });
-      } else if (act === 'mark-followed') {
-        await sendMsg(MSG.MARK_FOLLOWED, { handle, isFollowing: true });
-        showToast(`已将 @${handle} 标记为已回关 ✓`);
-      } else if (act === 'unmark-followed') {
-        await sendMsg(MSG.MARK_FOLLOWED, { handle, isFollowing: false });
-        showToast(`已将 @${handle} 移回待回关`);
       } else if (act === 'ignore') {
         await sendMsg(MSG.TOGGLE_IGNORE, { handle });
         showToast(`已忽略 @${handle}（可在「已忽略」恢复）`);
@@ -714,6 +778,14 @@
     els.settingsBtn.addEventListener('click', openDrawer);
     els.closeSettingsBtn.addEventListener('click', closeDrawer);
     els.drawerBackdrop.addEventListener('click', closeDrawer);
+
+    document.querySelectorAll('input[name="scanEngine"]').forEach((radio) => {
+      radio.addEventListener('change', async () => {
+        if (radio.checked) {
+          await sendMsg(MSG.UPDATE_SETTINGS, { scanEngine: radio.value });
+        }
+      });
+    });
 
     document.querySelectorAll('input[name="scanSource"]').forEach((radio) => {
       radio.addEventListener('change', async () => {
@@ -768,8 +840,9 @@
         renderList();
       } else if (message.payload.kind === 'complete') {
         const s = message.payload.summary || {};
+        const via = s.scanEngine === 'dom' ? '滚屏模式' : '静默极速';
         showToast(
-          `检测完成：共扫 ${s.totalScanned || 0} 位，发现 ${s.unfollowedCount || 0} 位未回关蓝朋友`,
+          `检测完成（${via}）：共扫 ${s.totalScanned || 0} 位，发现 ${s.unfollowedCount || 0} 位未回关蓝朋友`,
           3400
         );
       }
@@ -784,7 +857,6 @@
     if (res?.ok && res.data) {
       applySnapshot(res.data);
     }
-    // Proactively detect logged-in user if not yet set
     if (!uiState.activeAccount) {
       const det = await sendMsg(MSG.DETECT_CURRENT_USER);
       if (det?.ok && det.data) {

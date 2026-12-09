@@ -12,6 +12,7 @@ const rootDir = path.resolve(__dirname, '..');
 const XBF = require(path.join(rootDir, 'src/shared/constants.js'));
 const StateMerger = require(path.join(rootDir, 'src/shared/state-merger.js'));
 const Exporters = require(path.join(rootDir, 'src/shared/exporters.js'));
+const GraphQLParser = require(path.join(rootDir, 'src/shared/graphql-parser.js'));
 const DomParser = require(path.join(rootDir, 'src/content/dom-parser.js'));
 
 let passed = 0;
@@ -348,6 +349,8 @@ test('exports CSV (with UTF-8 BOM & escaping), Markdown (pipe escaping), and JSO
       badgeType: 'blue',
       isVerified: true,
       followState: 'not_following',
+      followersCount: 12800,
+      followingCount: 456,
       isNew: true,
       hasFollowBackIntent: true,
       url: 'https://x.com/blue_friend',
@@ -359,15 +362,143 @@ test('exports CSV (with UTF-8 BOM & escaping), Markdown (pipe escaping), and JSO
   const csv = Exporters.exportToCsv(sampleUsers);
   assert.ok(csv.startsWith('\uFEFF'), 'CSV should start with UTF-8 BOM');
   assert.ok(csv.includes('"测试, ""蓝友"" | AI"'), 'CSV should escape quotes and commas');
+  assert.ok(csv.includes(',12800,456,'), 'CSV should include follower/following counts');
 
   const md = Exporters.exportToMarkdown(acc, sampleUsers, '待回关蓝朋友');
   assert.ok(md.includes('测试, "蓝友" \\| AI'), 'Markdown should escape pipe characters');
   assert.ok(md.includes('[@blue_friend](https://x.com/blue_friend)'));
+  assert.ok(md.includes('| 12800 |'));
 
   const json = JSON.parse(Exporters.exportToJson(acc, sampleUsers));
   assert.equal(json.account, '@demo_creator');
   assert.equal(json.users.length, 1);
   assert.equal(json.users[0].handle, '@blue_friend');
+  assert.equal(json.users[0].followersCount, 12800);
+});
+
+console.log('\n[5] GraphQLParser & v2.0 Helpers Tests');
+
+test('parses both classic legacy and newer core/relationship_perspectives GraphQL responses', () => {
+  const payload = {
+    data: {
+      user: {
+        result: {
+          timeline: {
+            timeline: {
+              instructions: [
+                {
+                  type: 'TimelineAddEntries',
+                  entries: [
+                    {
+                      entryId: 'user-101',
+                      content: {
+                        itemContent: {
+                          user_results: {
+                            result: {
+                              __typename: 'User',
+                              rest_id: '101',
+                              is_blue_verified: true,
+                              core: { name: 'Modern Blue', screen_name: 'modern_blue' },
+                              avatar: { image_url: 'https://pbs.twimg.com/profile_images/101.jpg' },
+                              relationship_perspectives: { following: false, followed_by: true },
+                              legacy: {
+                                description: 'AI builder | 互关必回',
+                                followers_count: 15200,
+                                friends_count: 880,
+                              },
+                            },
+                          },
+                        },
+                      },
+                    },
+                    {
+                      entryId: 'user-102',
+                      content: {
+                        itemContent: {
+                          user_results: {
+                            result: {
+                              __typename: 'User',
+                              rest_id: '102',
+                              is_blue_verified: false,
+                              legacy: {
+                                name: 'Gold Corp',
+                                screen_name: 'gold_corp',
+                                verified_type: 'Business',
+                                following: true,
+                                followed_by: true,
+                                followers_count: 500000,
+                                friends_count: 12,
+                              },
+                            },
+                          },
+                        },
+                      },
+                    },
+                    {
+                      entryId: 'cursor-bottom-1',
+                      content: {
+                        cursorType: 'Bottom',
+                        value: '1729999999|99999',
+                      },
+                    },
+                  ],
+                },
+              ],
+            },
+          },
+        },
+      },
+    },
+  };
+
+  const parsed = GraphQLParser.parseFollowersResponse(payload, { isVerifiedFollowersSource: true });
+  assert.equal(parsed.hasTimeline, true);
+  assert.equal(parsed.users.length, 2);
+  assert.equal(parsed.bottomCursor, '1729999999|99999');
+
+  const u1 = parsed.users[0];
+  assert.equal(u1.handle, 'modern_blue');
+  assert.equal(u1.userId, '101');
+  assert.equal(u1.followState, 'not_following');
+  assert.equal(u1.badgeType, 'blue');
+  assert.equal(u1.followersCount, 15200);
+  assert.equal(u1.hasFollowBackIntent, true);
+
+  const u2 = parsed.users[1];
+  assert.equal(u2.badgeType, 'gold');
+  assert.equal(u2.followState, 'following');
+});
+
+test('detects end-of-list 0| cursor and formats compact follower counts', () => {
+  const endPayload = {
+    data: {
+      user: {
+        result: {
+          timeline: {
+            timeline: {
+              instructions: [
+                {
+                  type: 'TimelineAddEntries',
+                  entries: [
+                    {
+                      entryId: 'cursor-bottom-0',
+                      content: { cursorType: 'Bottom', value: '0|123456' },
+                    },
+                  ],
+                },
+              ],
+            },
+          },
+        },
+      },
+    },
+  };
+  const parsed = GraphQLParser.parseFollowersResponse(endPayload, { isVerifiedFollowersSource: true });
+  assert.equal(parsed.bottomCursor, null);
+
+  assert.equal(XBF.formatCompactNumber(842), '842');
+  assert.equal(XBF.formatCompactNumber(1500), '1.5k');
+  assert.equal(XBF.formatCompactNumber(12800), '1.3万');
 });
 
 console.log(`\nAll ${passed} tests passed!`);

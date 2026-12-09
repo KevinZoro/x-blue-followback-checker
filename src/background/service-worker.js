@@ -6,6 +6,7 @@ const { STORAGE_KEYS, MSG, DEFAULT_SETTINGS, StateMerger, normalizeHandle, creat
 
 let scanRuntime = {
   status: 'idle', // idle | navigating | waiting | running | paused | rate_limited | error
+  engine: 'api', // api | dom
   tabId: null,
   accountHandle: '',
   mode: 'quick',
@@ -19,7 +20,8 @@ let scanRuntime = {
   errorMessage: '',
 };
 
-// Configure Chrome toolbar icon click to directly open the Side Panel
+let lastScanConfig = null;
+
 if (chrome.sidePanel && chrome.sidePanel.setPanelBehavior) {
   chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
 }
@@ -68,9 +70,7 @@ async function updateToolbarBadge(accountsMap, activeAccount) {
     } else {
       await chrome.action.setBadgeText({ text: '' });
     }
-  } catch (_) {
-    // ignore badge errors
-  }
+  } catch (_) {}
 }
 
 function broadcastMessage(type, payload) {
@@ -78,9 +78,7 @@ function broadcastMessage(type, payload) {
     chrome.runtime.sendMessage({ type, payload }, () => {
       void chrome.runtime.lastError;
     });
-  } catch (_) {
-    // ignore when no UI listener is active
-  }
+  } catch (_) {}
 }
 
 async function buildFullStateSnapshot() {
@@ -125,13 +123,11 @@ function isXUrl(url) {
 }
 
 async function findOrCreateXTab(focusTab) {
-  // 1. Prefer active tab in current window if it is already x.com
   const activeTabs = await chrome.tabs.query({ active: true, currentWindow: true });
   if (activeTabs[0] && isXUrl(activeTabs[0].url)) {
     return activeTabs[0];
   }
 
-  // 2. Otherwise reuse an open X tab in current window or any window
   const xTabs = await chrome.tabs.query({ url: ['https://x.com/*', 'https://twitter.com/*'] });
   if (xTabs.length > 0) {
     const tab = xTabs[0];
@@ -144,7 +140,6 @@ async function findOrCreateXTab(focusTab) {
     return tab;
   }
 
-  // 3. Create a new X tab
   const created = await chrome.tabs.create({ url: 'https://x.com/home', active: Boolean(focusTab) });
   await waitForTabComplete(created.id, 15000);
   return created;
@@ -195,6 +190,15 @@ function sendTabMessage(tabId, message) {
 }
 
 async function ensureContentScriptReady(tabId) {
+  // Always ensure MAIN-world bridge is present (idempotent guard inside page-bridge.js)
+  try {
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      world: 'MAIN',
+      files: ['src/content/page-bridge.js'],
+    });
+  } catch (_) {}
+
   const ping = await sendTabMessage(tabId, { type: MSG.CS_PING });
   if (ping && ping.ok) return true;
 
@@ -203,6 +207,7 @@ async function ensureContentScriptReady(tabId) {
       target: { tabId },
       files: [
         'src/shared/constants.js',
+        'src/shared/graphql-parser.js',
         'src/content/dom-parser.js',
         'src/content/hud.js',
         'src/content/scanner.js',
@@ -242,7 +247,62 @@ async function detectHandleFromActiveXTab() {
   };
 }
 
-// ---------- Scan Orchestration ----------
+// ---------- Scan Orchestration (Zero-Scroll Silent First!) ----------
+
+async function launchScanInTab(tabId, scanPayload) {
+  const ready = await ensureContentScriptReady(tabId);
+  if (!ready) {
+    scanRuntime.status = 'error';
+    scanRuntime.errorMessage = '无法连接到 X 页面脚本，请刷新 X 页面后重试。';
+    await broadcastStateUpdate();
+    return { ok: false, error: scanRuntime.errorMessage };
+  }
+
+  const startRes = await sendTabMessage(tabId, {
+    type: MSG.CS_BEGIN_SCAN,
+    payload: scanPayload,
+  });
+
+  if (!startRes || !startRes.ok) {
+    scanRuntime.status = 'error';
+    scanRuntime.errorMessage = '启动扫描失败，请确认 X 页面已完全加载。';
+    await broadcastStateUpdate();
+    return { ok: false, error: scanRuntime.errorMessage };
+  }
+
+  return { ok: true, handle: scanPayload.targetHandle };
+}
+
+async function navigateAndCaptureThenScan(tabId, baseConfig, forceDom) {
+  const handle = baseConfig.targetHandle;
+  const suffix = baseConfig.scanSource === 'followers' ? 'followers' : 'verified_followers';
+  const targetUrl = `https://x.com/${handle}/${suffix}`;
+
+  scanRuntime = {
+    ...scanRuntime,
+    status: 'navigating',
+    engine: forceDom ? 'dom' : 'api',
+    tabId,
+    errorMessage: '',
+  };
+  await broadcastStateUpdate();
+
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  const currentUrl = (tab?.url || '').split('?')[0].replace(/\/$/, '').toLowerCase();
+  if (currentUrl !== targetUrl.toLowerCase()) {
+    await chrome.tabs.update(tabId, { url: targetUrl, active: true });
+    await waitForTabComplete(tabId, 18000);
+    await new Promise((r) => setTimeout(r, 1100));
+  } else {
+    await chrome.tabs.update(tabId, { active: true });
+  }
+
+  return await launchScanInTab(tabId, {
+    ...baseConfig,
+    scanEngine: forceDom ? 'dom' : 'auto',
+    afterCaptureNav: true,
+  });
+}
 
 async function handleStartScan(options) {
   const { settings, accountsMap, activeAccount } = await loadAllData();
@@ -251,12 +311,12 @@ async function handleStartScan(options) {
     ...(options || {}),
   };
 
-  let tab = await findOrCreateXTab(true);
-  let ready = await ensureContentScriptReady(tab.id);
+  // In auto (silent API) mode, we can stay right on whatever X page the user is reading!
+  const tab = await findOrCreateXTab(mergedOpts.scanEngine === 'dom');
+  const ready = await ensureContentScriptReady(tab.id);
 
   let handle = normalizeHandle(mergedOpts.targetHandle || '');
   if (!handle && ready) {
-    // Wait briefly in case X SPA just loaded
     for (let i = 0; i < 6; i += 1) {
       const info = await sendTabMessage(tab.id, { type: MSG.CS_GET_PAGE_INFO });
       if (info?.loggedInHandle) {
@@ -286,16 +346,26 @@ async function handleStartScan(options) {
   }
   await saveAccountsMap(accountsMap, handleLower);
 
-  const suffix = mergedOpts.scanSource === 'followers' ? 'followers' : 'verified_followers';
-  const targetUrl = `https://x.com/${handle}/${suffix}`;
+  const scanPayload = {
+    targetHandle: handle,
+    scanSource: mergedOpts.scanSource || 'verified_followers',
+    scanMode: mergedOpts.scanMode || 'quick',
+    scanEngine: mergedOpts.scanEngine || 'auto',
+    quickLimit: Number(mergedOpts.quickLimit) || 150,
+    speedPreset: mergedOpts.speedPreset || 'balanced',
+    onlyBlueBadge: Boolean(mergedOpts.onlyBlueBadge),
+    afterCaptureNav: false,
+  };
+  lastScanConfig = scanPayload;
 
   scanRuntime = {
-    status: 'navigating',
+    status: 'waiting',
+    engine: scanPayload.scanEngine === 'dom' ? 'dom' : 'api',
     tabId: tab.id,
     accountHandle: handle,
-    mode: mergedOpts.scanMode || 'quick',
-    source: mergedOpts.scanSource || 'verified_followers',
-    quickLimit: Number(mergedOpts.quickLimit) || 150,
+    mode: scanPayload.scanMode,
+    source: scanPayload.scanSource,
+    quickLimit: scanPayload.quickLimit,
     totalScanned: 0,
     mutualCount: 0,
     pendingCount: 0,
@@ -305,46 +375,72 @@ async function handleStartScan(options) {
   };
   await broadcastStateUpdate();
 
-  const currentUrl = (tab.url || '').split('?')[0].replace(/\/$/, '').toLowerCase();
-  const expectedUrl = targetUrl.toLowerCase();
-
-  if (currentUrl !== expectedUrl) {
-    await chrome.tabs.update(tab.id, { url: targetUrl, active: true });
-    await waitForTabComplete(tab.id, 18000);
-    // Give X SPA a short moment to mount the primary column
-    await new Promise((r) => setTimeout(r, 900));
-  } else {
-    await chrome.tabs.update(tab.id, { active: true });
+  if (scanPayload.scanEngine === 'dom') {
+    return await navigateAndCaptureThenScan(tab.id, scanPayload, true);
   }
 
-  ready = await ensureContentScriptReady(tab.id);
+  // Zero-scroll silent scan directly on current X tab without jumping pages!
+  return await launchScanInTab(tab.id, scanPayload);
+}
+
+// ---------- In-Place Follow / Unfollow Action ----------
+
+async function handleFollowUser({ handle, userId, action }) {
+  const cleanHandle = normalizeHandle(handle || '');
+  if (!cleanHandle && !userId) {
+    return { ok: false, message: '缺少目标账号信息' };
+  }
+
+  // Prefer an open x.com tab silently without stealing focus
+  const tab = await findOrCreateXTab(false);
+  const ready = await ensureContentScriptReady(tab.id);
   if (!ready) {
-    scanRuntime.status = 'error';
-    scanRuntime.errorMessage = '无法连接到 X 页面脚本，请刷新 X 页面后重试。';
-    await broadcastStateUpdate();
-    return { ok: false, error: scanRuntime.errorMessage };
+    return {
+      ok: false,
+      fallbackSuggested: true,
+      message: '未连接到 X 页面，请先打开或刷新 x.com',
+    };
   }
 
-  const startRes = await sendTabMessage(tab.id, {
-    type: MSG.CS_BEGIN_SCAN,
+  const res = await sendTabMessage(tab.id, {
+    type: MSG.CS_FOLLOW_ACTION,
     payload: {
-      targetHandle: handle,
-      scanSource: mergedOpts.scanSource || 'verified_followers',
-      scanMode: mergedOpts.scanMode || 'quick',
-      quickLimit: Number(mergedOpts.quickLimit) || 150,
-      speedPreset: mergedOpts.speedPreset || 'balanced',
-      onlyBlueBadge: Boolean(mergedOpts.onlyBlueBadge),
+      handle: cleanHandle,
+      userId: userId || '',
+      action: action === 'unfollow' ? 'unfollow' : 'follow',
     },
   });
 
-  if (!startRes || !startRes.ok) {
-    scanRuntime.status = 'error';
-    scanRuntime.errorMessage = '启动扫描失败，请确认 X 页面已完全加载。';
-    await broadcastStateUpdate();
-    return { ok: false, error: scanRuntime.errorMessage };
+  if (!res || !res.ok) {
+    return {
+      ok: false,
+      rateLimited: Boolean(res?.rateLimited),
+      fallbackSuggested: Boolean(res?.fallbackSuggested ?? true),
+      message: res?.message || '原地回关失败，可改用主页手动回关',
+    };
   }
 
-  return { ok: true, handle };
+  // Update local state immediately so Side Panel & Badge reflect the change right away
+  const { accountsMap, activeAccount } = await loadAllData();
+  const isFollowing = action !== 'unfollow';
+  const key = activeAccount && accountsMap[activeAccount]
+    ? activeAccount
+    : Object.keys(accountsMap)[0];
+
+  if (key && accountsMap[key]) {
+    const updated = StateMerger.applyFollowStateChange(accountsMap[key], cleanHandle, isFollowing);
+    if (updated.changed) {
+      accountsMap[key] = updated.state;
+      await saveAccountsMap(accountsMap, key);
+      await broadcastStateUpdate();
+    }
+  }
+
+  return {
+    ok: true,
+    following: Boolean(res.following),
+    pending: Boolean(res.pending),
+  };
 }
 
 // ---------- Event Listeners ----------
@@ -376,9 +472,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         if (chrome.sidePanel && chrome.sidePanel.open && sender?.tab?.windowId != null) {
           try {
             await chrome.sidePanel.open({ windowId: sender.tab.windowId });
-          } catch (_) {
-            // ignore if user gesture expired
-          }
+          } catch (_) {}
         }
         return { ok: true };
       }
@@ -435,6 +529,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           await broadcastStateUpdate();
         }
         return { ok: true };
+
+      case MSG.FOLLOW_USER:
+        return await handleFollowUser(message.payload || {});
 
       case MSG.OPEN_PROFILE: {
         const handle = normalizeHandle(message.payload?.handle || '');
@@ -519,6 +616,15 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       }
 
       // ---------- Content Script Events ----------
+      case MSG.CS_NEED_CAPTURE_NAV: {
+        const tabId = sender?.tab?.id || scanRuntime.tabId;
+        if (tabId && lastScanConfig) {
+          const forceDom = Boolean(message.payload?.forceDom);
+          await navigateAndCaptureThenScan(tabId, lastScanConfig, forceDom);
+        }
+        return { ok: true };
+      }
+
       case MSG.CS_DETECTED_ACCOUNT: {
         const handle = normalizeHandle(message.payload?.handle || '');
         if (!handle) return { ok: false };
@@ -540,6 +646,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         scanRuntime = {
           ...scanRuntime,
           status: p.status || 'running',
+          engine: p.engine || scanRuntime.engine || 'api',
           tabId: sender?.tab?.id || scanRuntime.tabId,
           totalScanned: p.totalScanned || 0,
           mutualCount: p.mutualCount || 0,
@@ -589,6 +696,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             totalScanned: result.totalScanned || 0,
             mutualCount: result.mutualCount || 0,
             unfollowedCount: result.unfollowedCount || 0,
+            scanEngine: result.scanEngine || 'api',
             partial: Boolean(result.partial),
           },
         });

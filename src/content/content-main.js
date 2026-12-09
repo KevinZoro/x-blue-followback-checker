@@ -3,7 +3,6 @@
 
   const XBF = root.XBF || (root.XBF = {});
 
-  // Guard against double injection (e.g. declarative + programmatic scripting.executeScript)
   if (root.__XBF_CONTENT_INITIALIZED__) {
     return;
   }
@@ -18,11 +17,10 @@
   function safeSendMessage(payload) {
     try {
       chrome.runtime.sendMessage(payload, () => {
-        // Ignore receiving-end-does-not-exist errors when panel is closed
         void chrome.runtime.lastError;
       });
     } catch (_) {
-      // Extension context may have been reloaded
+      // ignore reloaded context
     }
   }
 
@@ -58,6 +56,13 @@
         payload: info,
       });
     },
+    onNeedCaptureNav(info) {
+      hud.hideScanProgress();
+      safeSendMessage({
+        type: MSG.CS_NEED_CAPTURE_NAV,
+        payload: info,
+      });
+    },
   });
 
   hud.setHandlers({
@@ -84,11 +89,9 @@
       });
     }
 
-    // Show subtle floating quick-entry pill on followers / verified_followers pages
     const onFollowersList = pathInfo.isVerifiedFollowersPage || pathInfo.isFollowersPage;
     hud.setEntryVisible(showPageButton && onFollowersList);
 
-    // Passive sync when visiting a user's profile page
     if (pathInfo.isProfilePage && window.location.pathname !== lastCheckedPath) {
       lastCheckedPath = window.location.pathname;
       setTimeout(() => {
@@ -107,7 +110,6 @@
     }
   }
 
-  // Load initial preference for floating button
   try {
     chrome.storage.local.get(XBF.STORAGE_KEYS.SETTINGS, (res) => {
       const settings = res?.[XBF.STORAGE_KEYS.SETTINGS];
@@ -125,18 +127,15 @@
         }
       }
     });
-  } catch (_) {
-    // ignore
-  }
+  } catch (_) {}
 
-  // Live Follow-Back watcher: detects when the user clicks Follow on a profile, UserCell, or /intent/follow
+  // Passive click watcher when user manually follows on X
   document.addEventListener(
     'click',
     (event) => {
       const target = event.target instanceof Element ? event.target : null;
       if (!target) return;
 
-      // Case 1: Official X Web Intent follow confirmation button (/intent/follow?screen_name=...)
       const confirmBtn = target.closest('[data-testid="confirmationSheetConfirm"]');
       if (confirmBtn && window.location.pathname.toLowerCase().startsWith('/intent/follow')) {
         const params = new URLSearchParams(window.location.search);
@@ -152,7 +151,6 @@
         return;
       }
 
-      // Case 2: Follow / Unfollow button anywhere on X
       const actionBtn = target.closest(
         'button[data-testid$="-follow"], button[data-testid$="-unfollow"], [role="button"][data-testid$="-follow"], [role="button"][data-testid$="-unfollow"]'
       );
@@ -162,15 +160,10 @@
       if (!beforeState) return;
 
       let targetHandle = '';
-
-      // Try from aria-label e.g. "Follow @elonmusk" / "关注 @elonmusk"
       const aria = actionBtn.getAttribute('aria-label') || '';
       const ariaMatch = aria.match(/@([A-Za-z0-9_]{1,30})/);
-      if (ariaMatch) {
-        targetHandle = ariaMatch[1];
-      }
+      if (ariaMatch) targetHandle = ariaMatch[1];
 
-      // Try from enclosing UserCell
       if (!targetHandle) {
         const cell = actionBtn.closest('[data-testid="UserCell"]');
         if (cell) {
@@ -179,7 +172,6 @@
         }
       }
 
-      // Try from profile page URL
       if (!targetHandle) {
         const pathInfo = XBF.DomParser.parsePathInfo(window.location.pathname);
         if (pathInfo.pageOwner) targetHandle = pathInfo.pageOwner;
@@ -187,7 +179,6 @@
 
       if (!targetHandle) return;
 
-      // Clicking a "-follow" button transitions the relationship to following
       if (beforeState.followState === 'not_following') {
         setTimeout(() => {
           safeSendMessage({
@@ -204,7 +195,6 @@
     true
   );
 
-  // SPA navigation watcher (X uses history.pushState without full reload)
   let prevHref = window.location.href;
   setInterval(() => {
     if (window.location.href !== prevHref) {
@@ -215,11 +205,9 @@
     }
   }, 1200);
 
-  // Initial detection
   setTimeout(refreshPageContext, 700);
   setTimeout(refreshPageContext, 2500);
 
-  // Message listener from Background Service Worker
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     if (!message || !message.type) return false;
 
@@ -262,6 +250,13 @@
         hud.hideScanProgress();
         sendResponse({ ok: true });
         return false;
+
+      case MSG.CS_FOLLOW_ACTION: {
+        XBF.callPageBridge('BRIDGE_FOLLOW_ACTION', message.payload || {}, 15000)
+          .then((res) => sendResponse(res))
+          .catch((err) => sendResponse({ ok: false, message: err?.message || String(err) }));
+        return true; // async response
+      }
 
       default:
         return false;
