@@ -182,6 +182,36 @@
       </div>
     </section>
 
+    <!-- Batch Selection Toolbar (shown on 待回关 / 新增 tabs) -->
+    <section id="batchToolbar" class="batch-toolbar hidden">
+      <label class="batch-check-all">
+        <input type="checkbox" id="selectAllCheckbox" />
+        <span id="selectAllLabel">全选</span>
+      </label>
+      <button type="button" id="selectTop20Btn" class="batch-chip-btn" title="快速选中前 20 位蓝朋友（安全推荐批次）">选前20</button>
+      <button type="button" id="startBatchFollowBtn" class="btn-batch-go" disabled>
+        安全回关 (<span id="selectedCountNum">0</span>)
+      </button>
+    </section>
+
+    <!-- Live Batch Follow Queue Console -->
+    <section id="batchConsole" class="batch-console hidden">
+      <div class="batch-console-top">
+        <span class="batch-dot" id="batchDot"></span>
+        <span class="batch-status-text" id="batchStatusText">安全队列回关中…</span>
+      </div>
+      <div class="progress-track">
+        <div class="progress-bar batch-bar" id="batchProgressBar"></div>
+      </div>
+      <div class="batch-console-bottom">
+        <span class="batch-meta mono" id="batchMetaText">0 / 0</span>
+        <div class="batch-console-btns">
+          <button type="button" id="batchPauseResumeBtn" class="btn-mini">暂停</button>
+          <button type="button" id="batchStopBtn" class="btn-mini danger-mini">停止</button>
+        </div>
+      </div>
+    </section>
+
     <!-- Scrollable User List -->
     <main class="list-viewport" id="listViewport">
       <div id="userList" class="user-list"></div>
@@ -246,6 +276,15 @@
               <option value="safe">保守模式（大号全量 · 1.5–2.2s 间隔）</option>
             </select>
             <p class="setting-hint" id="speedHint"></p>
+          </div>
+
+          <div class="setting-group">
+            <label class="setting-label" for="batchSpeedSelect">批量回关安全间隔（防风控）</label>
+            <select id="batchSpeedSelect" class="setting-select">
+              <option value="balanced">稳健节奏（推荐 · 2.5–4.5s / 人）</option>
+              <option value="conservative">超保守节奏（4.0–7.0s / 人）</option>
+            </select>
+            <p class="setting-hint">每次勾选批量回关建议 20–30 人以内，遇 X 限流会自动熔断停止</p>
           </div>
 
           <div class="setting-group">

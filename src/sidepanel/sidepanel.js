@@ -18,9 +18,11 @@
     accountState: null,
     settings: { ...DEFAULT_SETTINGS },
     scanRuntime: { status: 'idle' },
+    batchRuntime: { status: 'idle' },
     activeTab: 'unfollowed', // unfollowed | new | followed | ignored
     activeFilter: 'all', // all | blue | org | intent
     searchQuery: '',
+    selectedHandles: new Set(),
     pendingFollowHandles: new Set(),
     toastTimer: null,
   };
@@ -75,6 +77,19 @@
     clearSearchBtn: document.getElementById('clearSearchBtn'),
     filterChips: document.getElementById('filterChips'),
     sortSelect: document.getElementById('sortSelect'),
+    batchToolbar: document.getElementById('batchToolbar'),
+    selectAllCheckbox: document.getElementById('selectAllCheckbox'),
+    selectAllLabel: document.getElementById('selectAllLabel'),
+    selectTop20Btn: document.getElementById('selectTop20Btn'),
+    startBatchFollowBtn: document.getElementById('startBatchFollowBtn'),
+    selectedCountNum: document.getElementById('selectedCountNum'),
+    batchConsole: document.getElementById('batchConsole'),
+    batchDot: document.getElementById('batchDot'),
+    batchStatusText: document.getElementById('batchStatusText'),
+    batchProgressBar: document.getElementById('batchProgressBar'),
+    batchMetaText: document.getElementById('batchMetaText'),
+    batchPauseResumeBtn: document.getElementById('batchPauseResumeBtn'),
+    batchStopBtn: document.getElementById('batchStopBtn'),
     userList: document.getElementById('userList'),
     emptyState: document.getElementById('emptyState'),
 
@@ -83,6 +98,7 @@
     closeSettingsBtn: document.getElementById('closeSettingsBtn'),
     speedSelect: document.getElementById('speedSelect'),
     speedHint: document.getElementById('speedHint'),
+    batchSpeedSelect: document.getElementById('batchSpeedSelect'),
     quickLimitSelect: document.getElementById('quickLimitSelect'),
     openInCurrentTabToggle: document.getElementById('openInCurrentTabToggle'),
     onlyBlueBadgeToggle: document.getElementById('onlyBlueBadgeToggle'),
@@ -346,6 +362,9 @@
 
     const handleLower = (user.handleLower || user.handle || '').toLowerCase();
     const isBusy = uiState.pendingFollowHandles.has(handleLower);
+    const isSelectable = uiState.activeTab === 'unfollowed' || uiState.activeTab === 'new';
+    const isChecked = isSelectable && uiState.selectedHandles.has(handleLower);
+    const batchRunning = ['running', 'paused'].includes(uiState.batchRuntime?.status);
     const uidAttr = escapeHtml(user.userId || '');
     const handleAttr = escapeHtml(user.handle);
 
@@ -364,7 +383,7 @@
       `;
     } else {
       actionButtons = `
-        <button type="button" class="act-btn primary" data-act="follow-direct" data-handle="${handleAttr}" data-uid="${uidAttr}" ${isBusy ? 'disabled' : ''} title="原地静默回关，不跳页、不弹窗">
+        <button type="button" class="act-btn primary" data-act="follow-direct" data-handle="${handleAttr}" data-uid="${uidAttr}" ${isBusy || batchRunning ? 'disabled' : ''} title="原地静默回关，不跳页、不弹窗">
           ${isBusy ? '<span class="btn-spinner"></span>回关中…' : '一键回关'}
         </button>
         <button type="button" class="act-btn" data-act="profile" data-handle="${handleAttr}" title="在左侧 X 页面打开主页查看推文">看主页</button>
@@ -375,8 +394,13 @@
     const delayMs = Math.min(index * 15, 180);
 
     return `
-      <article class="user-card" style="animation-delay:${delayMs}ms" data-handle="${handleAttr}">
+      <article class="user-card ${isChecked ? 'selected' : ''}" style="animation-delay:${delayMs}ms" data-handle="${handleAttr}">
         <div class="card-top">
+          ${
+            isSelectable
+              ? `<div class="card-check-wrap"><input type="checkbox" class="card-checkbox" data-select-handle="${handleAttr}" ${isChecked ? 'checked' : ''} ${batchRunning ? 'disabled' : ''} aria-label="勾选 @${handleAttr}" /></div>`
+              : ''
+          }
           <div class="avatar-wrap" data-act="profile" data-handle="${handleAttr}" data-initials="${initials}">${avatarHtml}</div>
           <div class="user-main">
             <div class="name-line">
@@ -454,17 +478,85 @@
     }
   }
 
+  function renderBatchControls(filteredList) {
+    const bt = uiState.batchRuntime || { status: 'idle' };
+    const isBatchActive = ['running', 'paused', 'rate_limited'].includes(bt.status);
+    const isSelectableTab = uiState.activeTab === 'unfollowed' || uiState.activeTab === 'new';
+
+    // Prune selected handles that are no longer in the current actionable list
+    const validHandles = new Set(
+      (filteredList || []).map((u) => (u.handleLower || u.handle || '').toLowerCase())
+    );
+    for (const h of Array.from(uiState.selectedHandles)) {
+      if (!validHandles.has(h)) {
+        uiState.selectedHandles.delete(h);
+      }
+    }
+
+    // Batch toolbar visibility
+    const showToolbar = isSelectableTab && filteredList.length > 0 && !isBatchActive;
+    els.batchToolbar.classList.toggle('hidden', !showToolbar);
+
+    if (showToolbar) {
+      const selCount = uiState.selectedHandles.size;
+      const allSelected = selCount > 0 && selCount === filteredList.length;
+      els.selectAllCheckbox.checked = allSelected;
+      els.selectAllCheckbox.indeterminate = selCount > 0 && selCount < filteredList.length;
+      els.selectAllLabel.textContent = `全选 (${filteredList.length})`;
+      els.selectedCountNum.textContent = String(selCount);
+      els.startBatchFollowBtn.disabled = selCount === 0;
+      els.selectTop20Btn.classList.toggle('hidden', filteredList.length <= 20);
+    }
+
+    // Batch console visibility
+    els.batchConsole.classList.toggle('hidden', !isBatchActive);
+    if (isBatchActive) {
+      const isPaused = bt.status === 'paused';
+      const isRateLimited = bt.status === 'rate_limited';
+      els.batchConsole.classList.toggle('warn-box', isRateLimited);
+      els.batchDot.classList.toggle('paused', isPaused);
+      els.batchDot.classList.toggle('error', isRateLimited);
+
+      const total = Math.max(1, bt.total || 1);
+      const pct = Math.min(100, Math.round(((bt.completed || 0) / total) * 100));
+      els.batchProgressBar.style.width = `${Math.max(4, pct)}%`;
+
+      if (isRateLimited) {
+        els.batchStatusText.textContent = bt.stopReason || '触发 X 风控或频率限制，已自动熔断停止';
+        els.batchMetaText.textContent = `已安全完成 ${bt.succeeded || 0} / ${bt.total || 0}`;
+        els.batchPauseResumeBtn.classList.add('hidden');
+        els.batchStopBtn.textContent = '关闭提示';
+      } else if (isPaused) {
+        els.batchStatusText.textContent = '批量回关队列已暂停';
+        els.batchMetaText.textContent = `已完成 ${bt.completed || 0} / ${bt.total || 0}`;
+        els.batchPauseResumeBtn.classList.remove('hidden');
+        els.batchPauseResumeBtn.textContent = '继续';
+        els.batchStopBtn.textContent = '停止';
+      } else {
+        const waitHint = bt.nextWaitSec ? ` · 安全间隔 ${bt.nextWaitSec}s` : '';
+        els.batchStatusText.textContent = `安全队列回关：@${bt.currentHandle || ''}${waitHint}`;
+        els.batchMetaText.textContent = `${bt.completed || 0} / ${bt.total || 0}（成功 ${bt.succeeded || 0}）`;
+        els.batchPauseResumeBtn.classList.remove('hidden');
+        els.batchPauseResumeBtn.textContent = '暂停';
+        els.batchStopBtn.textContent = '停止';
+      }
+    }
+  }
+
   function renderList() {
     const rt = uiState.scanRuntime || { status: 'idle' };
     const isScanning = ['navigating', 'waiting', 'running', 'paused', 'rate_limited'].includes(rt.status);
 
     if (isScanning && (!uiState.accountState || !uiState.accountState.lastScanAt) && (rt.previewUsers || []).length > 0 && uiState.activeTab === 'unfollowed') {
+      renderBatchControls([]);
       els.emptyState.classList.add('hidden');
       els.userList.innerHTML = rt.previewUsers.map((u, idx) => renderUserCard(u, idx)).join('');
       return;
     }
 
     const list = getFilteredList();
+    renderBatchControls(list);
+
     if (list.length === 0) {
       els.userList.innerHTML = '';
       renderEmptyState();
@@ -489,6 +581,7 @@
     const preset = SPEED_PRESETS[els.speedSelect.value] || SPEED_PRESETS.balanced;
     els.speedHint.textContent = preset.desc;
 
+    els.batchSpeedSelect.value = s.batchSpeed || 'balanced';
     els.quickLimitSelect.value = String(s.quickLimit || 150);
     els.openInCurrentTabToggle.checked = s.openInCurrentTab !== false;
     els.onlyBlueBadgeToggle.checked = Boolean(s.onlyBlueBadge);
@@ -507,6 +600,9 @@
     uiState.accountState = data.accountState || null;
     uiState.settings = { ...DEFAULT_SETTINGS, ...(data.settings || {}) };
     uiState.scanRuntime = data.scanRuntime || { status: 'idle' };
+    if (data.batchRuntime) {
+      uiState.batchRuntime = data.batchRuntime;
+    }
     renderAll();
   }
 
@@ -680,6 +776,85 @@
       renderList();
     });
 
+    // Batch selection controls
+    els.selectAllCheckbox.addEventListener('change', () => {
+      const list = getFilteredList();
+      if (els.selectAllCheckbox.checked) {
+        list.forEach((u) => uiState.selectedHandles.add((u.handleLower || u.handle).toLowerCase()));
+      } else {
+        uiState.selectedHandles.clear();
+      }
+      renderList();
+    });
+
+    els.selectTop20Btn.addEventListener('click', () => {
+      const list = getFilteredList();
+      uiState.selectedHandles.clear();
+      list.slice(0, 20).forEach((u) => {
+        uiState.selectedHandles.add((u.handleLower || u.handle).toLowerCase());
+      });
+      renderList();
+      showToast(`已选中前 ${uiState.selectedHandles.size} 位蓝朋友（推荐安全批次）`);
+    });
+
+    els.startBatchFollowBtn.addEventListener('click', async () => {
+      const list = getFilteredList();
+      const selectedItems = list
+        .filter((u) => uiState.selectedHandles.has((u.handleLower || u.handle).toLowerCase()))
+        .map((u) => ({ handle: u.handle, userId: u.userId || '' }));
+
+      if (selectedItems.length === 0) return;
+
+      if (selectedItems.length > 30) {
+        const ok = confirm(
+          `你共勾选了 ${selectedItems.length} 位蓝朋友。\n\n为了保护 X 账号不触发短期关注频率限制，建议每批控制在 20–30 人以内（队列会自动按随机慢速间隔逐个回关，遇限流立即熔断）。\n\n确认继续回关这 ${selectedItems.length} 位吗？`
+        );
+        if (!ok) return;
+      }
+
+      uiState.selectedHandles.clear();
+      const res = await sendMsg(MSG.START_BATCH_FOLLOW, { items: selectedItems });
+      if (!res?.ok) {
+        showToast(res?.message || '启动批量回关失败', 3200);
+      } else {
+        showToast(`已启动安全队列回关（共 ${res.total} 位）`);
+      }
+    });
+
+    els.batchPauseResumeBtn.addEventListener('click', async () => {
+      if (uiState.batchRuntime?.status === 'paused') {
+        await sendMsg(MSG.RESUME_BATCH_FOLLOW);
+      } else {
+        await sendMsg(MSG.PAUSE_BATCH_FOLLOW);
+      }
+    });
+
+    els.batchStopBtn.addEventListener('click', async () => {
+      await sendMsg(MSG.STOP_BATCH_FOLLOW);
+      if (uiState.batchRuntime?.status === 'rate_limited') {
+        uiState.batchRuntime = { status: 'idle' };
+        renderList();
+      } else {
+        showToast('正在停止批量回关队列…');
+      }
+    });
+
+    // Card checkbox change delegation
+    els.userList.addEventListener('change', (e) => {
+      const cb = e.target.closest('.card-checkbox');
+      if (!cb) return;
+      const h = (cb.dataset.selectHandle || '').toLowerCase();
+      if (!h) return;
+      if (cb.checked) {
+        uiState.selectedHandles.add(h);
+      } else {
+        uiState.selectedHandles.delete(h);
+      }
+      const card = cb.closest('.user-card');
+      if (card) card.classList.toggle('selected', cb.checked);
+      renderBatchControls(getFilteredList());
+    });
+
     // Avatar load error fallback (MV3 CSP compliant)
     els.userList.addEventListener(
       'error',
@@ -801,6 +976,10 @@
       await sendMsg(MSG.UPDATE_SETTINGS, { speedPreset: els.speedSelect.value });
     });
 
+    els.batchSpeedSelect.addEventListener('change', async () => {
+      await sendMsg(MSG.UPDATE_SETTINGS, { batchSpeed: els.batchSpeedSelect.value });
+    });
+
     els.quickLimitSelect.addEventListener('change', async () => {
       await sendMsg(MSG.UPDATE_SETTINGS, { quickLimit: Number(els.quickLimitSelect.value) || 150 });
     });
@@ -845,6 +1024,20 @@
           `检测完成（${via}）：共扫 ${s.totalScanned || 0} 位，发现 ${s.unfollowedCount || 0} 位未回关蓝朋友`,
           3400
         );
+      }
+    } else if (message.type === MSG.BATCH_EVENT && message.payload) {
+      if (message.payload.kind === 'progress' || message.payload.kind === 'circuit_break') {
+        uiState.batchRuntime = message.payload.runtime || uiState.batchRuntime;
+        renderList();
+        if (message.payload.kind === 'circuit_break') {
+          showToast(message.payload.reason || '触发 X 限流，批量队列已自动熔断停止', 4200);
+        }
+      } else if (message.payload.kind === 'complete') {
+        uiState.batchRuntime = { status: 'idle' };
+        const s = message.payload.summary || {};
+        const prefix = s.stopped ? '已停止批量回关' : '批量回关完成';
+        showToast(`${prefix}：成功回关 ${s.succeeded || 0} 位蓝朋友 ✓`, 3500);
+        renderList();
       }
     }
   });

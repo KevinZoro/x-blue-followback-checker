@@ -2,7 +2,15 @@
 
 importScripts('/src/shared/constants.js', '/src/shared/state-merger.js');
 
-const { STORAGE_KEYS, MSG, DEFAULT_SETTINGS, StateMerger, normalizeHandle, createEmptyAccountState } = globalThis.XBF;
+const {
+  STORAGE_KEYS,
+  MSG,
+  DEFAULT_SETTINGS,
+  BATCH_SPEED_PRESETS,
+  StateMerger,
+  normalizeHandle,
+  createEmptyAccountState,
+} = globalThis.XBF;
 
 let scanRuntime = {
   status: 'idle', // idle | navigating | waiting | running | paused | rate_limited | error
@@ -20,6 +28,20 @@ let scanRuntime = {
   errorMessage: '',
 };
 
+let batchRuntime = {
+  status: 'idle', // idle | running | paused | rate_limited
+  total: 0,
+  completed: 0,
+  succeeded: 0,
+  failed: 0,
+  currentHandle: '',
+  nextWaitSec: 0,
+  stopReason: '',
+};
+
+let batchCancelFlag = false;
+let batchPauseFlag = false;
+let batchLoopRunning = false;
 let lastScanConfig = null;
 
 if (chrome.sidePanel && chrome.sidePanel.setPanelBehavior) {
@@ -106,6 +128,7 @@ async function buildFullStateSnapshot() {
     accounts: accountList,
     settings,
     scanRuntime,
+    batchRuntime,
   };
 }
 
@@ -443,6 +466,173 @@ async function handleFollowUser({ handle, userId, action }) {
   };
 }
 
+// ---------- Safe Paced Batch Follow-Back Queue ----------
+
+function randomDelayMs(min, max) {
+  return Math.floor(min + Math.random() * Math.max(1, max - min));
+}
+
+async function interruptibleSleep(ms) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    if (batchCancelFlag) return false;
+    while (batchPauseFlag && !batchCancelFlag) {
+      await new Promise((r) => setTimeout(r, 220));
+    }
+    if (batchCancelFlag) return false;
+    const step = Math.min(250, Math.max(40, end - Date.now()));
+    await new Promise((r) => setTimeout(r, step));
+  }
+  return !batchCancelFlag;
+}
+
+async function handleStartBatchFollow({ items }) {
+  if (batchLoopRunning) {
+    return { ok: false, message: '已有批量回关队列正在运行中' };
+  }
+
+  const deduped = [];
+  const seen = new Set();
+  for (const raw of items || []) {
+    const h = normalizeHandle(raw?.handle || '');
+    if (!h) continue;
+    const hl = h.toLowerCase();
+    if (seen.has(hl)) continue;
+    seen.add(hl);
+    deduped.push({ handle: h, userId: raw?.userId || '' });
+  }
+
+  if (deduped.length === 0) {
+    return { ok: false, message: '请先勾选至少一位蓝朋友' };
+  }
+
+  const { settings } = await loadAllData();
+  const preset = BATCH_SPEED_PRESETS[settings.batchSpeed] || BATCH_SPEED_PRESETS.balanced;
+
+  batchCancelFlag = false;
+  batchPauseFlag = false;
+  batchLoopRunning = true;
+  batchRuntime = {
+    status: 'running',
+    total: deduped.length,
+    completed: 0,
+    succeeded: 0,
+    failed: 0,
+    currentHandle: deduped[0].handle,
+    nextWaitSec: 0,
+    stopReason: '',
+  };
+
+  broadcastMessage(MSG.BATCH_EVENT, { kind: 'progress', runtime: batchRuntime });
+
+  // Run queue asynchronously so START_BATCH_FOLLOW replies immediately
+  (async () => {
+    try {
+      for (let i = 0; i < deduped.length; i += 1) {
+        if (batchCancelFlag) break;
+
+        while (batchPauseFlag && !batchCancelFlag) {
+          await new Promise((r) => setTimeout(r, 220));
+        }
+        if (batchCancelFlag) break;
+
+        const target = deduped[i];
+        batchRuntime = {
+          ...batchRuntime,
+          status: 'running',
+          currentHandle: target.handle,
+          nextWaitSec: 0,
+        };
+        broadcastMessage(MSG.BATCH_EVENT, { kind: 'progress', runtime: batchRuntime });
+
+        const res = await handleFollowUser({
+          handle: target.handle,
+          userId: target.userId,
+          action: 'follow',
+        });
+
+        if (res.ok) {
+          batchRuntime.completed += 1;
+          batchRuntime.succeeded += 1;
+        } else if (res.rateLimited || res.fallbackSuggested) {
+          // Immediate Circuit Breaker to protect user's X account!
+          const reason = res.message || '触发 X 风控或频率限制，已自动熔断停止队列';
+          batchRuntime = {
+            ...batchRuntime,
+            status: 'rate_limited',
+            stopReason: reason,
+            nextWaitSec: 0,
+          };
+          broadcastMessage(MSG.BATCH_EVENT, {
+            kind: 'circuit_break',
+            reason,
+            runtime: batchRuntime,
+          });
+          batchLoopRunning = false;
+          await broadcastStateUpdate();
+          return;
+        } else {
+          batchRuntime.completed += 1;
+          batchRuntime.failed += 1;
+        }
+
+        // Wait randomized safe delay before next follow
+        if (i < deduped.length - 1 && !batchCancelFlag) {
+          const delayMs = randomDelayMs(preset.minDelayMs, preset.maxDelayMs);
+          batchRuntime = {
+            ...batchRuntime,
+            nextWaitSec: Number((delayMs / 1000).toFixed(1)),
+          };
+          broadcastMessage(MSG.BATCH_EVENT, { kind: 'progress', runtime: batchRuntime });
+          const keepGoing = await interruptibleSleep(delayMs);
+          if (!keepGoing) break;
+        }
+      }
+
+      const wasStopped = batchCancelFlag;
+      const summary = {
+        total: batchRuntime.total,
+        succeeded: batchRuntime.succeeded,
+        failed: batchRuntime.failed,
+        stopped: wasStopped,
+      };
+      batchRuntime = {
+        status: 'idle',
+        total: 0,
+        completed: 0,
+        succeeded: 0,
+        failed: 0,
+        currentHandle: '',
+        nextWaitSec: 0,
+        stopReason: '',
+      };
+      batchLoopRunning = false;
+      await broadcastStateUpdate();
+      broadcastMessage(MSG.BATCH_EVENT, { kind: 'complete', summary });
+    } catch (err) {
+      batchRuntime = {
+        status: 'idle',
+        total: 0,
+        completed: 0,
+        succeeded: 0,
+        failed: 0,
+        currentHandle: '',
+        nextWaitSec: 0,
+        stopReason: err?.message || '批量回关异常中止',
+      };
+      batchLoopRunning = false;
+      await broadcastStateUpdate();
+      broadcastMessage(MSG.BATCH_EVENT, {
+        kind: 'circuit_break',
+        reason: err?.message || '批量回关异常中止',
+        runtime: batchRuntime,
+      });
+    }
+  })();
+
+  return { ok: true, total: deduped.length };
+}
+
 // ---------- Event Listeners ----------
 
 chrome.tabs.onRemoved.addListener((tabId) => {
@@ -532,6 +722,35 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
       case MSG.FOLLOW_USER:
         return await handleFollowUser(message.payload || {});
+
+      case MSG.START_BATCH_FOLLOW:
+        return await handleStartBatchFollow(message.payload || {});
+
+      case MSG.PAUSE_BATCH_FOLLOW:
+        if (batchLoopRunning) {
+          batchPauseFlag = true;
+          batchRuntime.status = 'paused';
+          broadcastMessage(MSG.BATCH_EVENT, { kind: 'progress', runtime: batchRuntime });
+        }
+        return { ok: true };
+
+      case MSG.RESUME_BATCH_FOLLOW:
+        if (batchLoopRunning) {
+          batchPauseFlag = false;
+          batchRuntime.status = 'running';
+          broadcastMessage(MSG.BATCH_EVENT, { kind: 'progress', runtime: batchRuntime });
+        }
+        return { ok: true };
+
+      case MSG.STOP_BATCH_FOLLOW:
+        batchCancelFlag = true;
+        batchPauseFlag = false;
+        if (!batchLoopRunning) {
+          batchRuntime.status = 'idle';
+          batchRuntime.stopReason = '';
+          await broadcastStateUpdate();
+        }
+        return { ok: true };
 
       case MSG.OPEN_PROFILE: {
         const handle = normalizeHandle(message.payload?.handle || '');

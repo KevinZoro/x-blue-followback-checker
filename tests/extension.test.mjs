@@ -501,4 +501,12 @@ test('detects end-of-list 0| cursor and formats compact follower counts', () => 
   assert.equal(XBF.formatCompactNumber(12800), '1.3万');
 });
 
+test('batch follow speed presets enforce safe human-like pacing and manifest version parity', () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(rootDir, 'manifest.json'), 'utf8'));
+  assert.equal(manifest.version, XBF.VERSION);
+  assert.ok(XBF.BATCH_SPEED_PRESETS.balanced.minDelayMs >= 2500);
+  assert.ok(XBF.BATCH_SPEED_PRESETS.balanced.maxDelayMs > XBF.BATCH_SPEED_PRESETS.balanced.minDelayMs);
+  assert.ok(XBF.BATCH_SPEED_PRESETS.conservative.minDelayMs >= 4000);
+});
+
 console.log(`\nAll ${passed} tests passed!`);

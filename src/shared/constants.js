@@ -3,7 +3,7 @@
 
   const XBF = root.XBF || (root.XBF = {});
 
-  XBF.VERSION = '2.0.0';
+  XBF.VERSION = '2.1.0';
 
   XBF.STORAGE_KEYS = {
     ACCOUNT_STATE: 'xbf_account_state_v1', // map: handleLower -> AccountSnapshot
@@ -22,6 +22,10 @@
     OPEN_PROFILE: 'XBF_OPEN_PROFILE',
     OPEN_FOLLOW_INTENT: 'XBF_OPEN_FOLLOW_INTENT',
     FOLLOW_USER: 'XBF_FOLLOW_USER',
+    START_BATCH_FOLLOW: 'XBF_START_BATCH_FOLLOW',
+    PAUSE_BATCH_FOLLOW: 'XBF_PAUSE_BATCH_FOLLOW',
+    RESUME_BATCH_FOLLOW: 'XBF_RESUME_BATCH_FOLLOW',
+    STOP_BATCH_FOLLOW: 'XBF_STOP_BATCH_FOLLOW',
     TOGGLE_IGNORE: 'XBF_TOGGLE_IGNORE',
     MARK_FOLLOWED: 'XBF_MARK_FOLLOWED',
     UPDATE_SETTINGS: 'XBF_UPDATE_SETTINGS',
@@ -50,6 +54,22 @@
     // Background -> Sidepanel broadcast
     STATE_UPDATED: 'XBF_STATE_UPDATED',
     SCAN_EVENT: 'XBF_SCAN_EVENT',
+    BATCH_EVENT: 'XBF_BATCH_EVENT',
+  };
+
+  XBF.BATCH_SPEED_PRESETS = {
+    balanced: {
+      id: 'balanced',
+      label: '稳健节奏（推荐 · 2.5–4.5s/人）',
+      minDelayMs: 2500,
+      maxDelayMs: 4500,
+    },
+    conservative: {
+      id: 'conservative',
+      label: '超保守节奏（4.0–7.0s/人）',
+      minDelayMs: 4000,
+      maxDelayMs: 7000,
+    },
   };
 
   XBF.SPEED_PRESETS = {
@@ -90,6 +110,7 @@
 
   XBF.DEFAULT_SETTINGS = {
     speedPreset: 'balanced',
+    batchSpeed: 'balanced', // 'balanced' (2.5-4.5s) | 'conservative' (4-7s)
     scanSource: 'verified_followers', // 'verified_followers' | 'followers'
     scanMode: 'quick', // 'quick' | 'full'
     scanEngine: 'auto', // 'auto' (silent API + DOM fallback) | 'dom'
