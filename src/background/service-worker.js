@@ -1,0 +1,646 @@
+'use strict';
+
+importScripts('/src/shared/constants.js', '/src/shared/state-merger.js');
+
+const { STORAGE_KEYS, MSG, DEFAULT_SETTINGS, StateMerger, normalizeHandle, createEmptyAccountState } = globalThis.XBF;
+
+let scanRuntime = {
+  status: 'idle', // idle | navigating | waiting | running | paused | rate_limited | error
+  tabId: null,
+  accountHandle: '',
+  mode: 'quick',
+  source: 'verified_followers',
+  quickLimit: 150,
+  totalScanned: 0,
+  mutualCount: 0,
+  pendingCount: 0,
+  unfollowedCount: 0,
+  previewUsers: [],
+  errorMessage: '',
+};
+
+// Configure Chrome toolbar icon click to directly open the Side Panel
+if (chrome.sidePanel && chrome.sidePanel.setPanelBehavior) {
+  chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
+}
+
+// ---------- Storage Helpers ----------
+
+async function loadAllData() {
+  const raw = await chrome.storage.local.get([
+    STORAGE_KEYS.ACCOUNT_STATE,
+    STORAGE_KEYS.ACTIVE_ACCOUNT,
+    STORAGE_KEYS.SETTINGS,
+  ]);
+  return {
+    accountsMap: raw[STORAGE_KEYS.ACCOUNT_STATE] || {},
+    activeAccount: raw[STORAGE_KEYS.ACTIVE_ACCOUNT] || '',
+    settings: { ...DEFAULT_SETTINGS, ...(raw[STORAGE_KEYS.SETTINGS] || {}) },
+  };
+}
+
+async function saveAccountsMap(accountsMap, activeAccount) {
+  const payload = { [STORAGE_KEYS.ACCOUNT_STATE]: accountsMap };
+  if (typeof activeAccount === 'string') {
+    payload[STORAGE_KEYS.ACTIVE_ACCOUNT] = activeAccount;
+  }
+  await chrome.storage.local.set(payload);
+}
+
+async function saveSettings(partial) {
+  const { settings } = await loadAllData();
+  const next = { ...settings, ...partial };
+  await chrome.storage.local.set({ [STORAGE_KEYS.SETTINGS]: next });
+  return next;
+}
+
+async function updateToolbarBadge(accountsMap, activeAccount) {
+  try {
+    const account = activeAccount ? accountsMap[activeAccount] : null;
+    const count = account ? StateMerger.countActionableUnfollowed(account) : 0;
+    if (count > 0) {
+      const text = count > 999 ? '999+' : String(count);
+      await chrome.action.setBadgeText({ text });
+      await chrome.action.setBadgeBackgroundColor({ color: '#1D9BF0' });
+      if (chrome.action.setBadgeTextColor) {
+        await chrome.action.setBadgeTextColor({ color: '#FFFFFF' });
+      }
+    } else {
+      await chrome.action.setBadgeText({ text: '' });
+    }
+  } catch (_) {
+    // ignore badge errors
+  }
+}
+
+function broadcastMessage(type, payload) {
+  try {
+    chrome.runtime.sendMessage({ type, payload }, () => {
+      void chrome.runtime.lastError;
+    });
+  } catch (_) {
+    // ignore when no UI listener is active
+  }
+}
+
+async function buildFullStateSnapshot() {
+  const { accountsMap, activeAccount, settings } = await loadAllData();
+  const accountList = Object.keys(accountsMap).map((key) => ({
+    handle: accountsMap[key].handle,
+    handleLower: key,
+    lastScanAt: accountsMap[key].lastScanAt,
+    unfollowedCount: StateMerger.countActionableUnfollowed(accountsMap[key]),
+  }));
+
+  const resolvedKey =
+    (activeAccount && accountsMap[activeAccount] ? activeAccount : '') ||
+    (accountList[0]?.handleLower || '');
+
+  const currentAccount = resolvedKey
+    ? accountsMap[resolvedKey]
+    : activeAccount
+      ? createEmptyAccountState(activeAccount)
+      : null;
+
+  return {
+    activeAccount: resolvedKey || activeAccount || '',
+    accountState: currentAccount,
+    accounts: accountList,
+    settings,
+    scanRuntime,
+  };
+}
+
+async function broadcastStateUpdate() {
+  const snapshot = await buildFullStateSnapshot();
+  const { accountsMap, activeAccount } = await loadAllData();
+  await updateToolbarBadge(accountsMap, activeAccount || snapshot.activeAccount);
+  broadcastMessage(MSG.STATE_UPDATED, snapshot);
+}
+
+// ---------- Tab & Content Script Helpers ----------
+
+function isXUrl(url) {
+  return typeof url === 'string' && /^https:\/\/(x\.com|twitter\.com)(\/|$)/i.test(url);
+}
+
+async function findOrCreateXTab(focusTab) {
+  // 1. Prefer active tab in current window if it is already x.com
+  const activeTabs = await chrome.tabs.query({ active: true, currentWindow: true });
+  if (activeTabs[0] && isXUrl(activeTabs[0].url)) {
+    return activeTabs[0];
+  }
+
+  // 2. Otherwise reuse an open X tab in current window or any window
+  const xTabs = await chrome.tabs.query({ url: ['https://x.com/*', 'https://twitter.com/*'] });
+  if (xTabs.length > 0) {
+    const tab = xTabs[0];
+    if (focusTab) {
+      await chrome.tabs.update(tab.id, { active: true });
+      if (tab.windowId != null) {
+        await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
+      }
+    }
+    return tab;
+  }
+
+  // 3. Create a new X tab
+  const created = await chrome.tabs.create({ url: 'https://x.com/home', active: Boolean(focusTab) });
+  await waitForTabComplete(created.id, 15000);
+  return created;
+}
+
+function waitForTabComplete(tabId, timeoutMs) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      chrome.tabs.onUpdated.removeListener(onUpdated);
+      clearTimeout(timer);
+      resolve();
+    };
+
+    const onUpdated = (updatedTabId, changeInfo) => {
+      if (updatedTabId === tabId && changeInfo.status === 'complete') {
+        done();
+      }
+    };
+
+    chrome.tabs.onUpdated.addListener(onUpdated);
+    const timer = setTimeout(done, timeoutMs || 15000);
+
+    chrome.tabs.get(tabId, (tab) => {
+      if (chrome.runtime.lastError || !tab) {
+        done();
+        return;
+      }
+      if (tab.status === 'complete') {
+        done();
+      }
+    });
+  });
+}
+
+function sendTabMessage(tabId, message) {
+  return new Promise((resolve) => {
+    chrome.tabs.sendMessage(tabId, message, (response) => {
+      if (chrome.runtime.lastError) {
+        resolve(null);
+      } else {
+        resolve(response || null);
+      }
+    });
+  });
+}
+
+async function ensureContentScriptReady(tabId) {
+  const ping = await sendTabMessage(tabId, { type: MSG.CS_PING });
+  if (ping && ping.ok) return true;
+
+  try {
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      files: [
+        'src/shared/constants.js',
+        'src/content/dom-parser.js',
+        'src/content/hud.js',
+        'src/content/scanner.js',
+        'src/content/content-main.js',
+      ],
+    });
+    await new Promise((r) => setTimeout(r, 250));
+    const retry = await sendTabMessage(tabId, { type: MSG.CS_PING });
+    return Boolean(retry && retry.ok);
+  } catch (err) {
+    console.warn('[XBF] Failed to inject content script:', err);
+    return false;
+  }
+}
+
+async function detectHandleFromActiveXTab() {
+  const activeTabs = await chrome.tabs.query({ active: true, currentWindow: true });
+  let targetTab = activeTabs[0] && isXUrl(activeTabs[0].url) ? activeTabs[0] : null;
+
+  if (!targetTab) {
+    const xTabs = await chrome.tabs.query({ url: ['https://x.com/*', 'https://twitter.com/*'] });
+    targetTab = xTabs[0] || null;
+  }
+
+  if (!targetTab) return { handle: '', tabId: null, onX: false };
+
+  const ready = await ensureContentScriptReady(targetTab.id);
+  if (!ready) return { handle: '', tabId: targetTab.id, onX: true };
+
+  const info = await sendTabMessage(targetTab.id, { type: MSG.CS_GET_PAGE_INFO });
+  return {
+    handle: info?.loggedInHandle || '',
+    pageOwner: info?.pageOwner || '',
+    pageType: info?.pageType || 'other',
+    tabId: targetTab.id,
+    onX: true,
+  };
+}
+
+// ---------- Scan Orchestration ----------
+
+async function handleStartScan(options) {
+  const { settings, accountsMap, activeAccount } = await loadAllData();
+  const mergedOpts = {
+    ...settings,
+    ...(options || {}),
+  };
+
+  let tab = await findOrCreateXTab(true);
+  let ready = await ensureContentScriptReady(tab.id);
+
+  let handle = normalizeHandle(mergedOpts.targetHandle || '');
+  if (!handle && ready) {
+    // Wait briefly in case X SPA just loaded
+    for (let i = 0; i < 6; i += 1) {
+      const info = await sendTabMessage(tab.id, { type: MSG.CS_GET_PAGE_INFO });
+      if (info?.loggedInHandle) {
+        handle = normalizeHandle(info.loggedInHandle);
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 500));
+    }
+  }
+  if (!handle && activeAccount) {
+    handle = normalizeHandle(activeAccount);
+  }
+
+  if (!handle) {
+    scanRuntime = {
+      ...scanRuntime,
+      status: 'error',
+      errorMessage: '未检测到 X 登录账号。请先在左侧 X 页面登录，或在面板中输入你的 @用户名。',
+    };
+    await broadcastStateUpdate();
+    return { ok: false, error: scanRuntime.errorMessage };
+  }
+
+  const handleLower = handle.toLowerCase();
+  if (!accountsMap[handleLower]) {
+    accountsMap[handleLower] = createEmptyAccountState(handle);
+  }
+  await saveAccountsMap(accountsMap, handleLower);
+
+  const suffix = mergedOpts.scanSource === 'followers' ? 'followers' : 'verified_followers';
+  const targetUrl = `https://x.com/${handle}/${suffix}`;
+
+  scanRuntime = {
+    status: 'navigating',
+    tabId: tab.id,
+    accountHandle: handle,
+    mode: mergedOpts.scanMode || 'quick',
+    source: mergedOpts.scanSource || 'verified_followers',
+    quickLimit: Number(mergedOpts.quickLimit) || 150,
+    totalScanned: 0,
+    mutualCount: 0,
+    pendingCount: 0,
+    unfollowedCount: 0,
+    previewUsers: [],
+    errorMessage: '',
+  };
+  await broadcastStateUpdate();
+
+  const currentUrl = (tab.url || '').split('?')[0].replace(/\/$/, '').toLowerCase();
+  const expectedUrl = targetUrl.toLowerCase();
+
+  if (currentUrl !== expectedUrl) {
+    await chrome.tabs.update(tab.id, { url: targetUrl, active: true });
+    await waitForTabComplete(tab.id, 18000);
+    // Give X SPA a short moment to mount the primary column
+    await new Promise((r) => setTimeout(r, 900));
+  } else {
+    await chrome.tabs.update(tab.id, { active: true });
+  }
+
+  ready = await ensureContentScriptReady(tab.id);
+  if (!ready) {
+    scanRuntime.status = 'error';
+    scanRuntime.errorMessage = '无法连接到 X 页面脚本，请刷新 X 页面后重试。';
+    await broadcastStateUpdate();
+    return { ok: false, error: scanRuntime.errorMessage };
+  }
+
+  const startRes = await sendTabMessage(tab.id, {
+    type: MSG.CS_BEGIN_SCAN,
+    payload: {
+      targetHandle: handle,
+      scanSource: mergedOpts.scanSource || 'verified_followers',
+      scanMode: mergedOpts.scanMode || 'quick',
+      quickLimit: Number(mergedOpts.quickLimit) || 150,
+      speedPreset: mergedOpts.speedPreset || 'balanced',
+      onlyBlueBadge: Boolean(mergedOpts.onlyBlueBadge),
+    },
+  });
+
+  if (!startRes || !startRes.ok) {
+    scanRuntime.status = 'error';
+    scanRuntime.errorMessage = '启动扫描失败，请确认 X 页面已完全加载。';
+    await broadcastStateUpdate();
+    return { ok: false, error: scanRuntime.errorMessage };
+  }
+
+  return { ok: true, handle };
+}
+
+// ---------- Event Listeners ----------
+
+chrome.tabs.onRemoved.addListener((tabId) => {
+  if (scanRuntime.tabId === tabId && scanRuntime.status !== 'idle') {
+    scanRuntime.status = 'idle';
+    scanRuntime.tabId = null;
+    broadcastStateUpdate();
+  }
+});
+
+chrome.runtime.onInstalled.addListener(async () => {
+  const { accountsMap, activeAccount } = await loadAllData();
+  await updateToolbarBadge(accountsMap, activeAccount);
+});
+
+chrome.runtime.onStartup.addListener(async () => {
+  const { accountsMap, activeAccount } = await loadAllData();
+  await updateToolbarBadge(accountsMap, activeAccount);
+});
+
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (!message || !message.type) return false;
+
+  const handleAsync = async () => {
+    switch (message.type) {
+      case MSG.OPEN_SIDEPANEL: {
+        if (chrome.sidePanel && chrome.sidePanel.open && sender?.tab?.windowId != null) {
+          try {
+            await chrome.sidePanel.open({ windowId: sender.tab.windowId });
+          } catch (_) {
+            // ignore if user gesture expired
+          }
+        }
+        return { ok: true };
+      }
+
+      case MSG.GET_STATE: {
+        const snapshot = await buildFullStateSnapshot();
+        return { ok: true, data: snapshot };
+      }
+
+      case MSG.DETECT_CURRENT_USER: {
+        const detected = await detectHandleFromActiveXTab();
+        if (detected.handle) {
+          const { accountsMap } = await loadAllData();
+          const hl = detected.handle.toLowerCase();
+          if (!accountsMap[hl]) {
+            accountsMap[hl] = createEmptyAccountState(detected.handle);
+          }
+          await saveAccountsMap(accountsMap, hl);
+          await updateToolbarBadge(accountsMap, hl);
+        }
+        const snapshot = await buildFullStateSnapshot();
+        return { ok: true, detected, data: snapshot };
+      }
+
+      case MSG.START_SCAN:
+        return await handleStartScan(message.payload || {});
+
+      case MSG.PAUSE_SCAN:
+        if (scanRuntime.tabId) {
+          await sendTabMessage(scanRuntime.tabId, { type: MSG.CS_PAUSE_SCAN });
+        }
+        scanRuntime.status = 'paused';
+        await broadcastStateUpdate();
+        return { ok: true };
+
+      case MSG.RESUME_SCAN:
+        if (scanRuntime.tabId) {
+          await sendTabMessage(scanRuntime.tabId, { type: MSG.CS_RESUME_SCAN });
+        }
+        scanRuntime.status = 'running';
+        await broadcastStateUpdate();
+        return { ok: true };
+
+      case MSG.STOP_SCAN:
+        if (scanRuntime.tabId) {
+          await sendTabMessage(scanRuntime.tabId, {
+            type: MSG.CS_STOP_SCAN,
+            payload: { savePartial: Boolean(message.payload?.savePartial) },
+          });
+        }
+        if (!message.payload?.savePartial) {
+          scanRuntime.status = 'idle';
+          scanRuntime.tabId = null;
+          await broadcastStateUpdate();
+        }
+        return { ok: true };
+
+      case MSG.OPEN_PROFILE: {
+        const handle = normalizeHandle(message.payload?.handle || '');
+        if (!handle) return { ok: false };
+        const url = `https://x.com/${handle}`;
+        const newTab = Boolean(message.payload?.newTab);
+
+        if (newTab) {
+          await chrome.tabs.create({ url, active: true });
+        } else {
+          const tab = await findOrCreateXTab(true);
+          await chrome.tabs.update(tab.id, { url, active: true });
+        }
+        return { ok: true };
+      }
+
+      case MSG.OPEN_FOLLOW_INTENT: {
+        const handle = normalizeHandle(message.payload?.handle || '');
+        if (!handle) return { ok: false };
+        const url = `https://x.com/intent/follow?screen_name=${encodeURIComponent(handle)}`;
+        await chrome.windows.create({
+          url,
+          type: 'popup',
+          width: 540,
+          height: 620,
+          focused: true,
+        });
+        return { ok: true };
+      }
+
+      case MSG.TOGGLE_IGNORE: {
+        const handle = normalizeHandle(message.payload?.handle || '');
+        const { accountsMap, activeAccount } = await loadAllData();
+        const key = (message.payload?.accountKey || activeAccount || '').toLowerCase();
+        if (!key || !accountsMap[key]) return { ok: false };
+        accountsMap[key] = StateMerger.toggleIgnoreUser(accountsMap[key], handle);
+        await saveAccountsMap(accountsMap, key);
+        await broadcastStateUpdate();
+        return { ok: true };
+      }
+
+      case MSG.MARK_FOLLOWED: {
+        const handle = normalizeHandle(message.payload?.handle || '');
+        const isFollowing = Boolean(message.payload?.isFollowing);
+        const { accountsMap, activeAccount } = await loadAllData();
+        const key = (message.payload?.accountKey || activeAccount || '').toLowerCase();
+        if (!key || !accountsMap[key]) return { ok: false };
+        const res = StateMerger.applyFollowStateChange(accountsMap[key], handle, isFollowing);
+        if (res.changed) {
+          accountsMap[key] = res.state;
+          await saveAccountsMap(accountsMap, key);
+          await broadcastStateUpdate();
+        }
+        return { ok: true, changed: res.changed };
+      }
+
+      case MSG.UPDATE_SETTINGS: {
+        const next = await saveSettings(message.payload || {});
+        if (message.payload?.switchAccount) {
+          const { accountsMap } = await loadAllData();
+          const key = normalizeHandle(message.payload.switchAccount).toLowerCase();
+          if (key) {
+            if (!accountsMap[key]) {
+              accountsMap[key] = createEmptyAccountState(message.payload.switchAccount);
+            }
+            await saveAccountsMap(accountsMap, key);
+          }
+        }
+        await broadcastStateUpdate();
+        return { ok: true, settings: next };
+      }
+
+      case MSG.CLEAR_ACCOUNT_DATA: {
+        const { accountsMap, activeAccount } = await loadAllData();
+        const key = (message.payload?.accountKey || activeAccount || '').toLowerCase();
+        if (key && accountsMap[key]) {
+          accountsMap[key] = createEmptyAccountState(accountsMap[key].handle);
+          await saveAccountsMap(accountsMap, key);
+          await broadcastStateUpdate();
+        }
+        return { ok: true };
+      }
+
+      // ---------- Content Script Events ----------
+      case MSG.CS_DETECTED_ACCOUNT: {
+        const handle = normalizeHandle(message.payload?.handle || '');
+        if (!handle) return { ok: false };
+        const { accountsMap, activeAccount } = await loadAllData();
+        const hl = handle.toLowerCase();
+        if (!accountsMap[hl]) {
+          accountsMap[hl] = createEmptyAccountState(handle);
+          await saveAccountsMap(accountsMap, activeAccount || hl);
+          await broadcastStateUpdate();
+        } else if (!activeAccount) {
+          await saveAccountsMap(accountsMap, hl);
+          await broadcastStateUpdate();
+        }
+        return { ok: true };
+      }
+
+      case MSG.CS_SCAN_PROGRESS: {
+        const p = message.payload || {};
+        scanRuntime = {
+          ...scanRuntime,
+          status: p.status || 'running',
+          tabId: sender?.tab?.id || scanRuntime.tabId,
+          totalScanned: p.totalScanned || 0,
+          mutualCount: p.mutualCount || 0,
+          pendingCount: p.pendingCount || 0,
+          unfollowedCount: p.unfollowedCount || 0,
+          previewUsers: p.previewUsers || [],
+          errorMessage: '',
+        };
+        broadcastMessage(MSG.SCAN_EVENT, { kind: 'progress', runtime: scanRuntime });
+        return { ok: true };
+      }
+
+      case MSG.CS_SCAN_RATE_LIMITED: {
+        const info = message.payload || {};
+        scanRuntime = {
+          ...scanRuntime,
+          status: 'rate_limited',
+          errorMessage: info.message || '触发 X 加载限流，已暂停扫描',
+        };
+        broadcastMessage(MSG.SCAN_EVENT, { kind: 'rate_limited', runtime: scanRuntime });
+        return { ok: true };
+      }
+
+      case MSG.CS_SCAN_COMPLETE: {
+        const result = message.payload || {};
+        const { accountsMap, activeAccount } = await loadAllData();
+        const handle = normalizeHandle(result.accountHandle || scanRuntime.accountHandle || activeAccount || '');
+        const key = handle.toLowerCase();
+        if (key) {
+          accountsMap[key] = StateMerger.mergeScanResult(accountsMap[key], {
+            ...result,
+            accountHandle: handle,
+          });
+          await saveAccountsMap(accountsMap, key);
+        }
+        scanRuntime = {
+          ...scanRuntime,
+          status: 'idle',
+          tabId: null,
+          previewUsers: [],
+          errorMessage: '',
+        };
+        await broadcastStateUpdate();
+        broadcastMessage(MSG.SCAN_EVENT, {
+          kind: 'complete',
+          summary: {
+            totalScanned: result.totalScanned || 0,
+            mutualCount: result.mutualCount || 0,
+            unfollowedCount: result.unfollowedCount || 0,
+            partial: Boolean(result.partial),
+          },
+        });
+        return { ok: true };
+      }
+
+      case MSG.CS_SCAN_ERROR: {
+        scanRuntime = {
+          ...scanRuntime,
+          status: 'error',
+          tabId: null,
+          errorMessage: message.payload?.message || '扫描过程发生异常',
+        };
+        await broadcastStateUpdate();
+        return { ok: true };
+      }
+
+      case MSG.CS_FOLLOW_STATE_CHANGED: {
+        const handle = normalizeHandle(message.payload?.handle || '');
+        const isFollowing = Boolean(message.payload?.isFollowing);
+        if (!handle) return { ok: false };
+        const { accountsMap, activeAccount } = await loadAllData();
+        let anyChanged = false;
+        const targetKeys = activeAccount && accountsMap[activeAccount]
+          ? [activeAccount]
+          : Object.keys(accountsMap);
+
+        for (const key of targetKeys) {
+          const res = StateMerger.applyFollowStateChange(accountsMap[key], handle, isFollowing);
+          if (res.changed) {
+            accountsMap[key] = res.state;
+            anyChanged = true;
+          }
+        }
+        if (anyChanged) {
+          await saveAccountsMap(accountsMap, activeAccount);
+          await broadcastStateUpdate();
+        }
+        return { ok: true, changed: anyChanged };
+      }
+
+      default:
+        return { ok: false };
+    }
+  };
+
+  handleAsync()
+    .then((res) => sendResponse(res))
+    .catch((err) => {
+      console.error('[XBF] Background error:', err);
+      sendResponse({ ok: false, error: err?.message || String(err) });
+    });
+
+  return true;
+});

@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT_DIR"
+
+VERSION="$(node -p "require('./manifest.json').version")"
+OUT_DIR="$ROOT_DIR/dist"
+OUT_ZIP="$OUT_DIR/x-blue-followback-checker-v${VERSION}.zip"
+
+mkdir -p "$OUT_DIR"
+rm -f "$OUT_ZIP"
+
+zip -r "$OUT_ZIP" manifest.json icons src \
+  -x "*.DS_Store" "*__MACOSX*"
+
+echo "Built release package: $OUT_ZIP"
+unzip -l "$OUT_ZIP"

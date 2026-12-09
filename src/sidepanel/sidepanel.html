@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>蓝友雷达 - X 未回关蓝V检测器</title>
+  <link rel="stylesheet" href="sidepanel.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="top-header">
+      <div class="brand-group">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none">
+            <circle cx="12" cy="12" r="9.5" stroke="currentColor" stroke-opacity="0.32" stroke-width="1.5"/>
+            <path d="M12 2.5A9.5 9.5 0 0 1 21.5 12" stroke="#38BDF8" stroke-width="1.8" stroke-linecap="round"/>
+            <path d="M8.3 12.2l2.4 2.4 5-5.4" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <div class="brand-title">蓝友雷达</div>
+          <button type="button" id="accountChipBtn" class="account-chip" title="点击修改或重新检测 X 账号">
+            <span class="account-dot" id="accountDot"></span>
+            <span id="accountHandleText">未检测账号</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="header-actions">
+        <button type="button" id="detectBtn" class="icon-btn" title="重新从当前 X 页面识别登录账号">
+          <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M16.5 10a6.5 6.5 0 1 1-1.6-4.27"/>
+            <path d="M16.5 3.8v3.2h-3.2"/>
+          </svg>
+        </button>
+        <div class="dropdown-wrap">
+          <button type="button" id="exportMenuBtn" class="icon-btn" title="导出名单">
+            <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M10 3v9.5"/>
+              <path d="M6.5 9L10 12.5 13.5 9"/>
+              <path d="M3.5 13.5v2a1.5 1.5 0 0 0 1.5 1.5h10a1.5 1.5 0 0 0 1.5-1.5v-2"/>
+            </svg>
+          </button>
+          <div id="exportMenu" class="dropdown-menu hidden">
+            <button type="button" data-export="csv">导出 CSV（Excel / Numbers）</button>
+            <button type="button" data-export="md">导出 Markdown 报告</button>
+            <button type="button" data-export="json">导出 JSON 数据</button>
+          </div>
+        </div>
+        <button type="button" id="settingsBtn" class="icon-btn" title="扫描设置">
+          <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="10" cy="10" r="2.7"/>
+            <path d="M16.1 12.4a1.3 1.3 0 0 0 .26 1.43l.05.05a1.55 1.55 0 1 1-2.2 2.2l-.05-.05a1.3 1.3 0 0 0-1.43-.26 1.3 1.3 0 0 0-.79 1.19v.14a1.55 1.55 0 1 1-3.1 0v-.07a1.3 1.3 0 0 0-.85-1.19 1.3 1.3 0 0 0-1.43.26l-.05.05a1.55 1.55 0 1 1-2.2-2.2l.05-.05a1.3 1.3 0 0 0 .26-1.43 1.3 1.3 0 0 0-1.19-.79h-.14a1.55 1.55 0 1 1 0-3.1h.07a1.3 1.3 0 0 0 1.19-.85 1.3 1.3 0 0 0-.26-1.43l-.05-.05a1.55 1.55 0 1 1 2.2-2.2l.05.05a1.3 1.3 0 0 0 1.43.26h.06a1.3 1.3 0 0 0 .79-1.19v-.14a1.55 1.55 0 1 1 3.1 0v.07a1.3 1.3 0 0 0 .79 1.19 1.3 1.3 0 0 0 1.43-.26l.05-.05a1.55 1.55 0 1 1 2.2 2.2l-.05.05a1.3 1.3 0 0 0-.26 1.43v.06a1.3 1.3 0 0 0 1.19.79h.14a1.55 1.55 0 1 1 0 3.1h-.07a1.3 1.3 0 0 0-1.19.79z"/>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Manual handle inline editor (hidden by default) -->
+    <section id="accountEditor" class="account-editor hidden">
+      <div class="account-editor-row">
+        <span class="at-prefix">@</span>
+        <input type="text" id="handleInput" placeholder="输入你的 X 用户名，如 elonmusk" autocomplete="off" spellcheck="false" />
+        <button type="button" id="saveHandleBtn" class="btn-mini primary">确定</button>
+        <button type="button" id="cancelHandleBtn" class="btn-mini">取消</button>
+      </div>
+    </section>
+
+    <!-- Hero Cockpit -->
+    <section class="cockpit-card">
+      <div class="kpi-grid">
+        <div class="kpi-item kpi-primary">
+          <div class="kpi-value" id="kpiUnfollowed">0</div>
+          <div class="kpi-label">待回关蓝友</div>
+        </div>
+        <div class="kpi-item">
+          <div class="kpi-value" id="kpiScanned">0</div>
+          <div class="kpi-label">已扫蓝V</div>
+        </div>
+        <div class="kpi-item">
+          <div class="kpi-value" id="kpiMutual">0</div>
+          <div class="kpi-label">已互关 <span id="kpiRatio" class="kpi-ratio"></span></div>
+        </div>
+      </div>
+
+      <!-- Idle Scan Controls -->
+      <div id="idleControls" class="scan-controls">
+        <div class="mode-switch" role="tablist" aria-label="扫描模式">
+          <button type="button" class="mode-btn active" data-mode="quick" id="modeQuickBtn">
+            快速巡检 <span class="mode-sub" id="quickLimitBadge">150</span>
+          </button>
+          <button type="button" class="mode-btn" data-mode="full" id="modeFullBtn">
+            全量扫描 <span class="mode-sub">全部</span>
+          </button>
+        </div>
+
+        <button type="button" id="startScanBtn" class="btn-scan">
+          <span class="btn-scan-icon">
+            <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+              <circle cx="10" cy="10" r="7" stroke-opacity="0.35"/>
+              <path d="M10 3a7 7 0 0 1 7 7"/>
+              <circle cx="10" cy="10" r="2.2" fill="currentColor" stroke="none"/>
+            </svg>
+          </span>
+          <span id="startScanLabel">开始检测未回关蓝朋友</span>
+        </button>
+
+        <div class="scan-footnote">
+          <span id="lastScanMeta">纯本地只读扫描 · 自动避开风控</span>
+          <span id="sourceTag" class="source-tag">蓝V粉丝页</span>
+        </div>
+      </div>
+
+      <!-- Active Scan Console -->
+      <div id="activeScanConsole" class="scan-console hidden">
+        <div class="scan-status-row">
+          <span class="radar-dot" id="consoleRadarDot"></span>
+          <span class="scan-status-text" id="consoleStatusText">正在打开蓝V粉丝页…</span>
+        </div>
+
+        <div class="progress-track">
+          <div class="progress-bar" id="consoleProgressBar"></div>
+        </div>
+
+        <div class="console-stats" id="consoleStatsText">
+          已扫 0 · 已互关 0 · 发现 0 位未回关
+        </div>
+
+        <div class="console-actions">
+          <button type="button" id="pauseResumeBtn" class="btn-console">暂停</button>
+          <button type="button" id="stopSaveBtn" class="btn-console danger">保存已扫并停止</button>
+        </div>
+      </div>
+
+      <!-- Error / Rate limit banner -->
+      <div id="errorBanner" class="error-banner hidden">
+        <span id="errorBannerText"></span>
+        <button type="button" id="dismissErrorBtn" class="error-close" aria-label="关闭提示">×</button>
+      </div>
+    </section>
+
+    <!-- Main Tabs -->
+    <nav class="tabs-bar" aria-label="名单分类">
+      <button type="button" class="tab-btn active" data-tab="unfollowed">
+        待回关 <span class="tab-count" id="tabCountUnfollowed">0</span>
+      </button>
+      <button type="button" class="tab-btn" data-tab="new">
+        新增 <span class="tab-count accent" id="tabCountNew">0</span>
+      </button>
+      <button type="button" class="tab-btn" data-tab="followed">
+        已回关 <span class="tab-count success" id="tabCountFollowed">0</span>
+      </button>
+      <button type="button" class="tab-btn" data-tab="ignored">
+        已忽略 <span class="tab-count" id="tabCountIgnored">0</span>
+      </button>
+    </nav>
+
+    <!-- Search & Filters -->
+    <section class="filter-bar">
+      <div class="search-box">
+        <svg class="search-icon" viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+          <circle cx="9" cy="9" r="5.8"/>
+          <path d="M13.5 13.5L17 17"/>
+        </svg>
+        <input type="text" id="searchInput" placeholder="搜索昵称、@handle 或简介…" autocomplete="off" spellcheck="false" />
+        <button type="button" id="clearSearchBtn" class="clear-search hidden" aria-label="清除搜索">×</button>
+      </div>
+
+      <div class="chip-row" id="filterChips">
+        <button type="button" class="filter-chip active" data-filter="all">全部</button>
+        <button type="button" class="filter-chip" data-filter="blue">仅蓝V</button>
+        <button type="button" class="filter-chip" data-filter="org">金V·灰V</button>
+        <button type="button" class="filter-chip" data-filter="intent">含互关词</button>
+      </div>
+    </section>
+
+    <!-- Scrollable User List -->
+    <main class="list-viewport" id="listViewport">
+      <div id="userList" class="user-list"></div>
+      <div id="emptyState" class="empty-state hidden"></div>
+    </main>
+
+    <!-- Settings Overlay Drawer -->
+    <aside id="settingsDrawer" class="settings-drawer hidden" aria-hidden="true">
+      <div class="drawer-backdrop" id="drawerBackdrop"></div>
+      <div class="drawer-panel">
+        <div class="drawer-header">
+          <h2>检测与偏好设置</h2>
+          <button type="button" id="closeSettingsBtn" class="icon-btn" aria-label="关闭设置">×</button>
+        </div>
+
+        <div class="drawer-body">
+          <div class="setting-group">
+            <label class="setting-label">扫描数据源</label>
+            <div class="radio-cards">
+              <label class="radio-card">
+                <input type="radio" name="scanSource" value="verified_followers" />
+                <div>
+                  <div class="rc-title">已认证关注者页（推荐）</div>
+                  <div class="rc-desc">直接扫描 /verified_followers，速度快、结果精准，含隐藏蓝标</div>
+                </div>
+              </label>
+              <label class="radio-card">
+                <input type="radio" name="scanSource" value="followers" />
+                <div>
+                  <div class="rc-title">全部粉丝页并筛出认证</div>
+                  <div class="rc-desc">扫描 /followers，仅保留带有蓝V/金V/灰V图标的粉丝</div>
+                </div>
+              </label>
+            </div>
+          </div>
+
+          <div class="setting-group">
+            <label class="setting-label" for="speedSelect">滚动速率（防限流）</label>
+            <select id="speedSelect" class="setting-select">
+              <option value="fast">快速模式（0.5–0.8s 间隔）</option>
+              <option value="balanced">稳健模式（推荐 · 0.9–1.3s 间隔）</option>
+              <option value="safe">保守模式（大号全量 · 1.5–2.2s 间隔）</option>
+            </select>
+            <p class="setting-hint" id="speedHint"></p>
+          </div>
+
+          <div class="setting-group">
+            <label class="setting-label" for="quickLimitSelect">快速巡检扫描人数上限</label>
+            <select id="quickLimitSelect" class="setting-select">
+              <option value="100">最近 100 位蓝V</option>
+              <option value="150">最近 150 位蓝V（推荐）</option>
+              <option value="300">最近 300 位蓝V</option>
+              <option value="500">最近 500 位蓝V</option>
+            </select>
+          </div>
+
+          <div class="setting-group toggle-list">
+            <label class="toggle-item">
+              <div>
+                <div class="toggle-title">点击卡片在左侧 X 页面直接打开</div>
+                <div class="toggle-desc">保持侧边栏常驻，边看推文边回关，不产生大量标签页</div>
+              </div>
+              <input type="checkbox" id="openInCurrentTabToggle" />
+            </label>
+
+            <label class="toggle-item">
+              <div>
+                <div class="toggle-title">仅统计蓝色认证标（蓝V）</div>
+                <div class="toggle-desc">扫描时自动跳过金V、灰V与隐藏蓝标账号</div>
+              </div>
+              <input type="checkbox" id="onlyBlueBadgeToggle" />
+            </label>
+
+            <label class="toggle-item">
+              <div>
+                <div class="toggle-title">在 X 粉丝页显示右下角悬浮入口</div>
+                <div class="toggle-desc">访问 /verified_followers 时展示「蓝友雷达」快捷胶囊</div>
+              </div>
+              <input type="checkbox" id="showPageButtonToggle" />
+            </label>
+          </div>
+
+          <div class="setting-group danger-zone">
+            <button type="button" id="clearDataBtn" class="btn-danger-outline">
+              清空当前账号扫描记录与忽略名单
+            </button>
+          </div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Toast -->
+    <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+  </div>
+
+  <script src="../shared/constants.js"></script>
+  <script src="../shared/exporters.js"></script>
+  <script src="sidepanel.js"></script>
+</body>
+</html>
